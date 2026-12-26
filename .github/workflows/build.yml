@@ -118,6 +118,7 @@ jobs:
 
   vst3-macos:
     runs-on: macos-15-intel
+    timeout-minutes: 20
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
@@ -128,7 +129,7 @@ jobs:
         run: |
           cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DSMTG_BUILD_UNIVERSAL_BINARY=ON -DVST3_SDK_ROOT="$PWD/sdk"
-          cmake --build build --config Release --target Laino validator laino_vst3_smoke --parallel 3
+          cmake --build build --config Release --target Laino validator laino_vst3_smoke --parallel 5
       - name: Check both architectures, validate native host and package
         run: |
           bundle="$(find build -type d -name Laino.vst3 -print -quit)"
@@ -137,15 +138,18 @@ jobs:
           test -n "$bundle" && test -n "$validator" && test -n "$smoke"
           binary="$bundle/Contents/MacOS/Laino"
           test -f "$binary"
-          lipo -verify_arch x86_64 arm64 "$binary"
+          lipo "$binary" -verify_arch x86_64 arm64
+          lipo -archs "$binary"
           codesign --force --sign - "$bundle"
           codesign --verify --strict --verbose=2 "$bundle"
           "$validator" "$bundle"
           "$smoke" "$bundle"
-          otool -L "$binary"
-          if otool -L "$binary" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
-            echo "Unexpected non-system dynamic dependency"; exit 1
-          fi
+          for arch in x86_64 arm64; do
+            otool -arch "$arch" -L "$binary"
+            if otool -arch "$arch" -L "$binary" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+              echo "Unexpected non-system dynamic dependency for $arch"; exit 1
+            fi
+          done
           mkdir -p dist
           ditto "$bundle" dist/Laino.vst3
           cp -r assets src tests vst3 CMakeLists.txt build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
