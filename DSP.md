@@ -49,7 +49,7 @@ The original captured print (sample rate, size, and powers) is kept independentl
 
 The size change resets audio history, with a short fade from the last sample and back into the new delayed signal; it is not a continuous latency crossfade. The processing delay equals N and is reported to the host. Change the size with the transport stopped. Temporal coefficients depend on the hop duration, and neighboring-bin mask regularization is reduced for small FFTs to avoid excessive bandwidth.
 
-The Linux VST3 adapter uses the same C DSP and native X11 editor. It is a non-distributable single component (processor and controller share their own instance), uses the VST3 host run loop for UI updates, exposes normalized parameters, and stores the native noise print in component state. It publishes latency changes from controller/UI callbacks, not from the audio thread.
+The VST3 adapter uses the same C DSP and shared editor layout on Linux (X11/Cairo), Windows (GDI+) and macOS (Cocoa). It is a non-distributable single component (processor and controller share their own instance), uses the VST3 host run loop on Linux and native UI timers on Windows/macOS for UI updates, exposes normalized parameters, and stores the native noise print in component state. It publishes latency changes from controller/UI callbacks, not from the audio thread.
 
 ## References
 

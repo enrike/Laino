@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Native, fixed-size X11 UI. No external toolkit or copied graphical assets.
- * The small declarations below match the stable Xlib/Cairo public C APIs.
+ * Shared native, fixed-size editor. Linux uses X11/Cairo; Windows uses GDI+
+ * and macOS Cocoa. Layout, controls, telemetry and artwork are shared.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "processor.h"
@@ -10,6 +10,10 @@
 #include <time.h>
 #include <stdbool.h>
 typedef void *Cairo;
+#if defined(_WIN32) || defined(__APPLE__)
+#define LAINO_NATIVE 1
+#include "native_ui.h"
+#else
 typedef void *Surface;
 typedef void *Display;
 typedef unsigned long Window;
@@ -38,6 +42,7 @@ extern int cairo_surface_status(Surface),cairo_status(Cairo),cairo_surface_write
 extern void cairo_destroy(Cairo),cairo_surface_destroy(Surface),cairo_surface_flush(Surface),cairo_set_source_rgb(Cairo,double,double,double),cairo_set_source_surface(Cairo,Surface,double,double),cairo_paint(Cairo),cairo_move_to(Cairo,double,double),cairo_line_to(Cairo,double,double),cairo_stroke(Cairo),cairo_set_line_width(Cairo,double),cairo_rectangle(Cairo,double,double,double,double),cairo_fill(Cairo),cairo_select_font_face(Cairo,const char*,int,int),cairo_set_font_size(Cairo,double),cairo_show_text(Cairo,const char*);
 typedef struct {double x_bearing,y_bearing,width,height,x_advance,y_advance;} Extents;
 extern void cairo_text_extents(Cairo,const char*,Extents*);
+#endif
 
 #define WIDTH 1024
 #define HEIGHT 670
@@ -77,9 +82,15 @@ typedef struct {
  UIWrite write;
  Handle controller;
  UITouch *touch;
+#if LAINO_NATIVE
+ void *native;
+ void (*poll)(void *);
+ void *poll_context;
+#else
  Display display;
  Window win;
  Surface surface,screen,logo;
+#endif
  float val[PORT_COUNT],spectrum[BANDS],post[BANDS],noise[BANDS],atten[BANDS];
  int profile,capturing,result,frames,drag,selected,hover,dirty;
  unsigned active_n;
@@ -88,6 +99,13 @@ typedef struct {
  uint64_t last;
 } Editor;
 
+#if LAINO_NATIVE
+static void rect(Cairo c,double x,double y,double w,double h,unsigned col){if(w>0&&h>0)laino_canvas_rect(c,x,y,w,h,col);}
+static void line(Cairo c,double x,double y,double x2,double y2,unsigned col,double width){laino_canvas_line(c,x,y,x2,y2,col,width);}
+static void text(Cairo c,int x,int y,int size,int bold,unsigned col,const char *s){laino_canvas_text(c,x,y,size,bold,col,s,0);}
+static void right(Cairo c,int x,int y,int size,int bold,unsigned col,const char *s){laino_canvas_text(c,x,y,size,bold,col,s,2);}
+static void center(Cairo c,int x,int y,int size,int bold,unsigned col,const char *s){laino_canvas_text(c,x,y,size,bold,col,s,1);}
+#else
 static void rgb(Cairo c,unsigned v){cairo_set_source_rgb(c,((v>>16)&255)/255.,((v>>8)&255)/255.,(v&255)/255.);}
 static void rect(Cairo c,double x,double y,double w,double h,unsigned col){if(w<=0||h<=0)return;rgb(c,col);cairo_rectangle(c,x,y,w,h);cairo_fill(c);}
 static void line(Cairo c,double x,double y,double x2,double y2,unsigned col,double width){
@@ -105,6 +123,7 @@ static void right(Cairo c,int x,int y,int size,int bold,unsigned col,const char 
 static void center(Cairo c,int x,int y,int size,int bold,unsigned col,const char *s){
  font(c,size,bold,col);Extents ex;cairo_text_extents(c,s,&ex);cairo_move_to(c,x-ex.x_advance/2,y);cairo_show_text(c,s);
 }
+#endif
 static int inside(Rect r,int x,int y){return x>=r.x&&x<r.x+r.w&&y>=r.y&&y<r.y+r.h;}
 static void button(Cairo c,Rect r,const char *s,int active,int enabled){
  rect(c,r.x,r.y,r.w,r.h,enabled?(active?ACCENT:RULE):0xdfe2d9);
@@ -141,6 +160,7 @@ static void format_hz(char *buf,size_t n,int b){
  if(hz<1000)snprintf(buf,n,"%.0f Hz",hz);
  else snprintf(buf,n,"%.2g kHz",hz/1000);
 }
+#if !LAINO_NATIVE
 /* Cairo reads the embedded PNG directly. Original 44x28 pixels, no recolouring. */
 static int logo_read(void *ctx,unsigned char *dst,unsigned int n) {
  size_t *at=ctx;
@@ -153,11 +173,16 @@ static Surface load_logo(void) {
  if(cairo_surface_status(s)){cairo_surface_destroy(s);return NULL;}
  return s;
 }
+#endif
 static void paint(Cairo c,Editor *e) {
  rect(c,0,0,WIDTH,HEIGHT,PAPER);
  text(c,24,40,32,1,TEXT,APP_NAME);
  text(c,26,60,12,0,MUTED,"Spectral processor");
+#if LAINO_NATIVE
+ laino_canvas_logo(c,164,18);
+#else
  if(e->logo){cairo_set_source_surface(c,e->logo,164,18);cairo_paint(c);}
+#endif
  button(c,delta,e->val[P_DELTA]>.5f?"Difference on":"Difference",e->val[P_DELTA]>.5f,1);
  for(unsigned i=0;i<SLIDERS;++i)slider(c,e,&sliders[i]);
  line(c,24,78,1000,78,RULE,1);
@@ -237,17 +262,17 @@ static void paint(Cairo c,Editor *e) {
  text(c,662,633,12,0,MUTED,"to create a shared spectral texture.");
  line(c,24,649,1000,649,RULE,1);
  text(c,24,663,10,0,MUTED,"Right-click sliders to restore defaults");
- right(c,1000,663,10,0,MUTED,"v0.3");
+ right(c,1000,663,10,0,MUTED,"v0.4");
 }
 static void sync(Editor *e) {
  Telemetry *v=&e->p->view;
- e->active_n=atomic_load(&v->fft_n);if(!valid_fft(e->active_n))e->active_n=FFT_DEFAULT;
- e->sample_rate=atomic_load(&v->sample_rate);if(e->sample_rate<8000)e->sample_rate=48000;
- e->profile=atomic_load(&v->valid);e->capturing=atomic_load(&v->capturing);
- e->result=atomic_load(&v->result);e->frames=atomic_load(&v->frames);
+ e->active_n=atom_load_u(&v->fft_n);if(!valid_fft(e->active_n))e->active_n=FFT_DEFAULT;
+ e->sample_rate=atom_load_f(&v->sample_rate);if(e->sample_rate<8000)e->sample_rate=48000;
+ e->profile=atom_load_i(&v->valid);e->capturing=atom_load_i(&v->capturing);
+ e->result=atom_load_i(&v->result);e->frames=atom_load_i(&v->frames);
  for(unsigned b=0;b<BANDS;++b) {
-    e->spectrum[b]=atomic_load(&v->meter_in[b]);e->post[b]=atomic_load(&v->meter_out[b]);
-    e->noise[b]=atomic_load(&v->meter_noise[b]);e->atten[b]=atomic_load(&v->meter_gain[b]);
+    e->spectrum[b]=atom_load_f(&v->meter_in[b]);e->post[b]=atom_load_f(&v->meter_out[b]);
+    e->noise[b]=atom_load_f(&v->meter_noise[b]);e->atten[b]=atom_load_f(&v->meter_gain[b]);
  }
 }
 static void touch(Editor *e,int port,int grabbed){if(e->touch&&e->touch->touch)e->touch->touch(e->touch->handle,(uint32_t)port,grabbed!=0);}
@@ -301,7 +326,7 @@ static void pointer(Editor *e,int type,int x,int y,unsigned button_id){
  if(button_id!=1)return;
  if(inside(cap,x,y)){edit(e,P_LEARN,e->val[P_LEARN]>.5f?0:1);return;}
  if(inside(clear,x,y)&&e->profile&&e->val[P_LEARN]<.5f&&!e->clear_pending){
-    e->clear_ack=atomic_load(&e->p->view.clear_ack);e->clear_pending=1;edit(e,P_CLEAR,1);return;
+    e->clear_ack=atom_load_i(&e->p->view.clear_ack);e->clear_pending=1;edit(e,P_CLEAR,1);return;
  }
  if(inside(delta,x,y)){edit(e,P_DELTA,e->val[P_DELTA]>.5f?0:1);return;}
  for(unsigned i=0;i<FFT_CHOICES;++i)if(inside(fft_button(i),x,y)){
@@ -325,21 +350,29 @@ static void key(Editor *e,unsigned long sym) {
  else if(sym==0xff52||sym==0xff53)edit(e,port,e->val[port]+step);
 }
 static void init_values(Editor *e,Processor *p){
- e->p=p;e->drag=e->selected=e->hover=-1;e->logo=load_logo();
+ e->p=p;e->drag=e->selected=e->hover=-1;
+#if !LAINO_NATIVE
+ e->logo=load_logo();
+#endif
  /* Host delivers current controls via port_event; defaults suffice until then.
     Avoid reading the host's raw port pointers on the UI thread. */
  for(unsigned i=0;i<PORT_COUNT;++i)e->val[i]=specs[i].def;
  sync(e);e->dirty=1;
 }
 static void draw(Editor *e) {
+#if LAINO_NATIVE
+ if(e->native)laino_native_invalidate(e->native);
+#else
  Cairo c=cairo_create(e->surface);paint(c,e);cairo_destroy(c);
  if(e->screen){
     c=cairo_create(e->screen);cairo_set_source_surface(c,e->surface,0,0);cairo_paint(c);cairo_destroy(c);
     cairo_surface_flush(e->screen);XFlush(e->display);
  }
+#endif
 }
 static int idle(Handle h) {
  Editor *e=h;
+#if !LAINO_NATIVE
  while(XPending(e->display)){
     XEvent event;XNextEvent(e->display,&event);
     int type=event.mouse.type;
@@ -349,31 +382,58 @@ static int idle(Handle h) {
     if(type==12)e->dirty=1;
     if(type==8){e->hover=-1;e->dirty=1;}
  }
- if(e->clear_pending&&atomic_load(&e->p->view.clear_ack)!=e->clear_ack){
+#endif
+ if(e->clear_pending&&atom_load_i(&e->p->view.clear_ack)!=e->clear_ack){
     e->clear_pending=0;edit(e,P_CLEAR,0);
  }
+#if LAINO_NATIVE
+ uint64_t now=laino_native_millis();
+#else
  struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
  uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
+#endif
  if(e->dirty||now-e->last>=40){sync(e);draw(e);e->dirty=0;e->last=now;}
  return 0;
 }
+#if LAINO_NATIVE
+static void native_paint(void *h,NativeCanvas c){paint(c,(Editor*)h);}
+static void native_pointer(void *h,int t,int x,int y,unsigned b){pointer((Editor*)h,t,x,y,b);}
+static void native_key(void *h,unsigned long sym){key((Editor*)h,sym);}
+static void native_leave(void *h){Editor *e=h;e->hover=-1;e->dirty=1;}
+static void native_tick(void *h){Editor *e=h;if(e->poll)e->poll(e->poll_context);else idle(e);}
+static const NativeCallbacks native_callbacks={native_paint,native_pointer,native_key,native_leave,native_tick};
+void laino_ui_set_poll(Handle h,void (*poll)(void*),void *context){Editor *e=h;if(e){e->poll=poll;e->poll_context=context;}}
+#endif
 static void cleanup(Handle h) {
  Editor *e=h;if(!e)return;finish_drag(e);
  if(e->clear_pending)set(e,P_CLEAR,0);
+#if LAINO_NATIVE
+ if(e->native)laino_native_close(e->native);
+#else
  if(e->screen)cairo_surface_destroy(e->screen);
  if(e->logo)cairo_surface_destroy(e->logo);
  if(e->surface)cairo_surface_destroy(e->surface);
  if(e->display){if(e->win)XDestroyWindow(e->display,e->win);XCloseDisplay(e->display);}
+#endif
  free(e);
 }
 static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char *path,UIWrite write,Handle ctrl,Handle *widget,Features fs) {
  (void)desc;(void)path;
  Processor *p=feature(fs,LV "ext/instance-access");
+#if LAINO_NATIVE
+ void *parent=feature(fs,LV "extensions/ui#parent");
+#else
  Window parent=(Window)(uintptr_t)feature(fs,LV "extensions/ui#parent");
+#endif
  if(!p||!parent||!write||!widget||!uri||strcmp(uri,PLUGIN_URI))return NULL;
  Editor *e=calloc(1,sizeof *e);if(!e)return NULL;
  init_values(e,p);e->write=write;e->controller=ctrl;
  e->touch=feature(fs,LV "extensions/ui#touch");
+#if LAINO_NATIVE
+ e->native=laino_native_open(parent,e,&native_callbacks,WIDTH,HEIGHT,ixi_png,sizeof ixi_png);
+ if(!e->native){cleanup(e);return NULL;}
+ *widget=laino_native_widget(e->native);
+#else
  e->display=XOpenDisplay(NULL);if(!e->display){cleanup(e);return NULL;}
  e->win=XCreateSimpleWindow(e->display,parent,0,0,WIDTH,HEIGHT,0,0,PAPER);
  if(!e->win){cleanup(e);return NULL;}
@@ -387,9 +447,14 @@ static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char
  e->screen=cairo_xlib_surface_create(e->display,e->win,attributes.visual,WIDTH,HEIGHT);
  if(cairo_surface_status(e->surface)||cairo_surface_status(e->screen)){cleanup(e);return NULL;}
  *widget=(Handle)(uintptr_t)e->win;
+#endif
  UIResize *resize=feature(fs,LV "extensions/ui#resize");
  if(resize&&resize->ui_resize)resize->ui_resize(resize->handle,WIDTH,HEIGHT);
+#if LAINO_NATIVE
+ draw(e);
+#else
  XMapWindow(e->display,e->win);XFlush(e->display);
+#endif
  return e;
 }
 static void port_event(Handle h,uint32_t port,uint32_t size,uint32_t format,const void *data){
@@ -402,7 +467,7 @@ static const void *extra_ui(const char *s){return !strcmp(s,LV "extensions/ui#id
 static const UIDescriptor descriptor={UI_URI,instantiate_ui,cleanup,port_event,extra_ui};
 EXPORT const UIDescriptor *lv2ui_descriptor(uint32_t i){return i?NULL:&descriptor;}
 
-#ifdef PREVIEW
+#if defined(PREVIEW) && !LAINO_NATIVE
 /* Renders the actual UI drawing code with illustrative meter data. */
 static void fake_write(Handle h,uint32_t p,uint32_t n,uint32_t f,const void *v){
  (void)h;(void)p;(void)n;(void)f;(void)v;
@@ -410,7 +475,7 @@ static void fake_write(Handle h,uint32_t p,uint32_t n,uint32_t f,const void *v){
 int main(int argc,char **argv){
  if(argc!=2)return 2;
  Processor *p=calloc(1,sizeof *p);if(!p)return 1;
- p->rate=48000;atomic_init(&p->view.fft_n,FFT_DEFAULT);atomic_init(&p->view.sample_rate,48000);
+ p->rate=48000;atom_init_u(&p->view.fft_n,FFT_DEFAULT);atom_init_f(&p->view.sample_rate,48000);
  Editor e={0};init_values(&e,p);e.write=fake_write;
  if(!e.logo)return 6;
  e.profile=1;e.val[P_DEPTH]=24;e.val[P_BIAS]=3;e.val[P_DYN_MODE]=2;

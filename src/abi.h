@@ -57,7 +57,10 @@ typedef _Bool LainoBool;
 typedef struct {Handle handle; void (*touch)(Handle,uint32_t,LainoBool);} UITouch;
 EXPORT const Descriptor *lv2_descriptor(uint32_t);
 EXPORT const UIDescriptor *lv2ui_descriptor(uint32_t);
-/* Shared native engine wrapper API, also used by the Linux VST3 adapter.
+#if defined(_WIN32) || defined(__APPLE__)
+void laino_ui_set_poll(Handle,void (*)(void*),void*);
+#endif
+/* Shared native engine wrapper API, also used by the VST3 adapter.
  * Reconfigure only with processing inactive; the DSP instance stays at a
  * stable address for the editor and its original profile is preserved. */
 EXPORT int laino_set_rate(Handle,double);

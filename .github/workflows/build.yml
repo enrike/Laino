@@ -79,12 +79,91 @@ jobs:
           path: Laino-VST3-Linux-x64.zip
           if-no-files-found: error
 
+  vst3-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned VST3 SDK
+        run: git clone --depth 1 --branch v3.8.0_build_66 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git sdk
+      - name: Configure and build Windows VST3
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVST3_SDK_ROOT="$PWD/sdk"
+          if ($LASTEXITCODE -ne 0) { throw 'Configure failed' }
+          cmake --build build --config Release --target Laino validator laino_vst3_smoke --parallel 3
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Validate, exercise the native editor and package
+        shell: pwsh
+        run: |
+          $bundle = Get-ChildItem build -Recurse -Directory -Filter Laino.vst3 | Where-Object { Test-Path (Join-Path $_.FullName 'Contents/x86_64-win/Laino.vst3') } | Select-Object -First 1
+          if (-not $bundle) { throw 'Windows x64 VST3 bundle not found' }
+          $validator = Get-ChildItem build -Recurse -File -Filter validator.exe | Select-Object -First 1
+          $smoke = Get-ChildItem build -Recurse -File -Filter laino_vst3_smoke.exe | Select-Object -First 1
+          if (-not $validator -or -not $smoke) { throw 'Missing test executable' }
+          & $validator.FullName $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'VST3 validator failed' }
+          & $smoke.FullName $bundle.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'VST3 native smoke test failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $bundle.FullName dist -Recurse
+          Copy-Item assets,src,tests,vst3 dist -Recurse
+          Copy-Item CMakeLists.txt,build.sh,NAME,VERSION,LICENSE,README.md,THIRD_PARTY.md,DSP.md,GUIA.md dist
+          Copy-Item sdk/LICENSE.txt dist/VST3-SDK-LICENSE.txt
+          Compress-Archive -Path dist/* -DestinationPath Laino-VST3-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Laino-VST3-Windows-x64
+          path: Laino-VST3-Windows-x64.zip
+          if-no-files-found: error
+
+  vst3-macos:
+    runs-on: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned VST3 SDK
+        run: git clone --depth 1 --branch v3.8.0_build_66 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git sdk
+      - name: Build Universal VST3
+        run: |
+          cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -DSMTG_BUILD_UNIVERSAL_BINARY=ON -DVST3_SDK_ROOT="$PWD/sdk"
+          cmake --build build --config Release --target Laino validator laino_vst3_smoke --parallel 3
+      - name: Check both architectures, validate native host and package
+        run: |
+          bundle="$(find build -type d -name Laino.vst3 -print -quit)"
+          validator="$(find build -type f -name validator -perm -111 -print -quit)"
+          smoke="$(find build -type f -name laino_vst3_smoke -perm -111 -print -quit)"
+          test -n "$bundle" && test -n "$validator" && test -n "$smoke"
+          binary="$bundle/Contents/MacOS/Laino"
+          test -f "$binary"
+          lipo -verify_arch x86_64 arm64 "$binary"
+          codesign --force --sign - "$bundle"
+          codesign --verify --strict --verbose=2 "$bundle"
+          "$validator" "$bundle"
+          "$smoke" "$bundle"
+          otool -L "$binary"
+          if otool -L "$binary" | tail -n +2 | grep -Ev '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+            echo "Unexpected non-system dynamic dependency"; exit 1
+          fi
+          mkdir -p dist
+          ditto "$bundle" dist/Laino.vst3
+          cp -r assets src tests vst3 CMakeLists.txt build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
+          cp sdk/LICENSE.txt dist/VST3-SDK-LICENSE.txt
+          (cd dist && ditto -c -k --sequesterRsrc . ../Laino-VST3-macOS-Universal.zip)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Laino-VST3-macOS-Universal
+          path: Laino-VST3-macOS-Universal.zip
+          if-no-files-found: error
+
+
   publish:
-    needs: [lv2-linux, vst3-linux]
+    needs: [lv2-linux, vst3-linux, vst3-windows, vst3-macos]
     if: >-
       (github.event_name == 'push' &&
        (startsWith(github.ref, 'refs/tags/v') ||
-        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.3.0]')))) ||
+        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.4.0]')))) ||
       (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
@@ -97,6 +176,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Laino-VST3-Linux-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: Laino-VST3-Windows-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: Laino-VST3-macOS-Universal
       - name: Publish tested build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,5 +199,5 @@ jobs:
             test "$existing" = "$TARGET" || { echo "Release already points to another commit; bump VERSION."; exit 1; }
             echo "Release for this commit already exists."
           else
-            gh release create "$tag" Laino-LV2-Linux-x64.zip Laino-VST3-Linux-x64.zip --target "$TARGET" --title "Laino $tag" --notes "Selectable 256–8192 sample FFT, latency reporting and profile remapping with 0.2 LV2 state compatibility. Linux x86-64 LV2 and VST3 builds share the native editor and DSP. Includes source, licenses and installation instructions. Live DAW testing is pending."
+            gh release create "$tag" Laino-LV2-Linux-x64.zip Laino-VST3-Linux-x64.zip Laino-VST3-Windows-x64.zip Laino-VST3-macOS-Universal.zip --target "$TARGET" --title "Laino $tag" --notes "Cross-platform Laino: Linux x86-64 LV2/VST3, Windows x64 VST3, macOS 12+ Universal VST3. Same DSP, FFT choices, noise-print state and editor layout across platforms. Existing LV2 URI and VST3 ID preserved. macOS bundle is ad-hoc signed, not notarized; Intel host tested, Apple Silicon slice compiled. Includes source, licenses and installation notes. DAW testing pending."
           fi

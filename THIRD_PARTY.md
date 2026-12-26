@@ -11,12 +11,13 @@ https://github.com/ixiaudio/ixiaudio.github.io/blob/master/content/images/ixi_lo
 
 ## VST3 SDK
 
-The Linux VST3 wrapper builds against Steinberg VST3 SDK 3.8.0 (tag `v3.8.0_build_66`), MIT license: https://github.com/steinbergmedia/vst3sdk . The SDK is not vendored in the repository; the release includes its license and the pinned build instructions.
+The VST3 wrapper builds against Steinberg VST3 SDK 3.8.0 (tag `v3.8.0_build_66`), MIT license: https://github.com/steinbergmedia/vst3sdk . The SDK is not vendored in the repository; the release includes its license and the pinned build instructions.
 
 ## Public APIs and system libraries
 
 - LV2: https://lv2plug.in/ — public binary interface definitions used for plugin integration, based on the public specifications. This repository does not redistribute the LV2 SDK.
 - Xlib: https://www.x.org/ — system X11 library.
+- Windows GDI+ and Cocoa/AppKit: native OS graphics APIs used on Windows and macOS, respectively.
 - Cairo: https://www.cairographics.org/ — LGPL-2.1 / MPL-1.1, dynamically linked as a system library on Linux.
 - Lilv: https://drobilla.net/software/lilv.html — system library used by the integration tests.
 - NumPy: https://numpy.org/ — Python test dependency.

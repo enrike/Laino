@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Linux VST3 adapter. The editor and DSP are the same C implementation
- * used by LV2. A non-distributable single component keeps the native
+ * Cross-platform VST3 adapter. The editor layout and DSP are the same C
+ * implementation used by LV2. A non-distributable single component keeps the native
  * editor's atomic telemetry local to its own processing instance.
  */
 #include "abi.h"
@@ -356,12 +356,20 @@ public:
  }
 };
 
-class Editor final:public CPluginView,public Linux::ITimerHandler{
+class Editor final:public CPluginView
+#if defined(__linux__)
+ ,public Linux::ITimerHandler
+#endif
+{
  Effect* effect_;
  Handle ui_=nullptr;
  const UIDescriptor* desc_=lv2ui_descriptor(0);
  const IdleInterface* idle_=nullptr;
+#if defined(__linux__)
  Linux::IRunLoop* loop_=nullptr;
+#else
+ static void poll(void* context){static_cast<Editor*>(context)->tick();}
+#endif
  std::array<bool,slots> grabbed_{};
  std::array<float,slots> last_{};
  static void write(Handle h,uint32_t port,uint32_t size,uint32_t format,const void* data){
@@ -398,45 +406,74 @@ class Editor final:public CPluginView,public Linux::ITimerHandler{
   }
   effect_->notifyLatency();
  }
+ void tick(){if(ui_){sync();idle_->idle(ui_);}}
 public:
  explicit Editor(Effect* effect):effect_(effect){
   effect_->addRef();setRect(ViewRect(0,0,1024,670));last_.fill(-1);
  }
- ~Editor() override{if(ui_||loop_)removed();effect_->release();}
+ ~Editor() override{if(ui_)removed();effect_->release();}
  tresult PLUGIN_API isPlatformTypeSupported(FIDString type) override{
+#if defined(_WIN32)
+  return type&&!std::strcmp(type,kPlatformTypeHWND)?kResultTrue:kResultFalse;
+#elif defined(__APPLE__)
+  return type&&!std::strcmp(type,kPlatformTypeNSView)?kResultTrue:kResultFalse;
+#else
   return type&&!std::strcmp(type,kPlatformTypeX11EmbedWindowID)?kResultTrue:kResultFalse;
+#endif
  }
  tresult PLUGIN_API attached(void* parent,FIDString type) override{
   if(ui_||!parent||!effect_->dsp()||isPlatformTypeSupported(type)!=kResultTrue)return kResultFalse;
+ #if defined(__linux__)
   if(plugFrame)plugFrame->queryInterface(Linux::IRunLoop::iid,reinterpret_cast<void**>(&loop_));
   if(!loop_&&effect_->getHostContext())effect_->getHostContext()->queryInterface(Linux::IRunLoop::iid,reinterpret_cast<void**>(&loop_));
   if(!loop_)return kResultFalse;
   if(CPluginView::attached(parent,type)!=kResultOk){loop_->release();loop_=nullptr;return kResultFalse;}
+#else
+  if(CPluginView::attached(parent,type)!=kResultOk)return kResultFalse;
+#endif
   Feature fp{LV "extensions/ui#parent",parent},fi{LV "ext/instance-access",effect_->dsp()};
   Feature ft{LV "extensions/ui#touch",&touch_},fr{LV "extensions/ui#resize",&resize_},fd{LV "extensions/ui#idleInterface",nullptr};
   const Feature* features[]={&fp,&fi,&ft,&fr,&fd,nullptr};Handle widget=nullptr;
   ui_=desc_->instantiate(desc_,PLUGIN_URI,nullptr,write,this,&widget,features);
   idle_=static_cast<const IdleInterface*>(desc_->extension_data(LV "extensions/ui#idleInterface"));
-  if(!ui_||!idle_||loop_->registerTimer(this,30)!=kResultOk){
+  if(!ui_||!idle_
+#if defined(__linux__)
+     ||loop_->registerTimer(this,30)!=kResultOk
+#endif
+    ){
    if(ui_){desc_->cleanup(ui_);ui_=nullptr;}
-   loop_->release();loop_=nullptr;CPluginView::removed();return kResultFalse;
+#if defined(__linux__)
+   loop_->release();loop_=nullptr;
+#endif
+   CPluginView::removed();return kResultFalse;
   }
-  last_.fill(-1);sync();idle_->idle(ui_);return kResultOk;
+#if !defined(__linux__)
+  laino_ui_set_poll(ui_,poll,this);
+#endif
+  last_.fill(-1);tick();return kResultOk;
  }
  tresult PLUGIN_API removed() override{
+#if defined(__linux__)
   if(loop_){loop_->unregisterTimer(this);loop_->release();loop_=nullptr;}
+#else
+  if(ui_)laino_ui_set_poll(ui_,nullptr,nullptr);
+#endif
   if(ui_){desc_->cleanup(ui_);ui_=nullptr;}
   for(ParamID id=0;id<slots;++id)if(grabbed_[id]){effect_->endEdit(id);grabbed_[id]=false;}
   return CPluginView::removed();
  }
- void PLUGIN_API onTimer() override{if(ui_){sync();idle_->idle(ui_);}}
+#if defined(__linux__)
+ void PLUGIN_API onTimer() override{tick();}
+#endif
  tresult PLUGIN_API canResize() override{return kResultFalse;}
  tresult PLUGIN_API checkSizeConstraint(ViewRect* r) override{
   if(!r)return kInvalidArgument;r->right=r->left+1024;r->bottom=r->top+670;return kResultTrue;
  }
  OBJ_METHODS(Editor,CPluginView)
  DEFINE_INTERFACES
+#if defined(__linux__)
   DEF_INTERFACE(Linux::ITimerHandler)
+#endif
  END_DEFINE_INTERFACES(CPluginView)
  REFCOUNT_METHODS(CPluginView)
 };

@@ -88,7 +88,7 @@ for idx,(ident,sym,label,d,lo,hi,flags) in enumerate(ports):
 <{uri}> a lv2:Plugin, lv2:SpectralPlugin ;
     doap:name "{name}" ;
     doap:license <https://www.gnu.org/licenses/gpl-3.0.html> ;
-    lv2:minorVersion 2 ; lv2:microVersion 0 ;
+    lv2:minorVersion 4 ; lv2:microVersion 0 ;
     lv2:optionalFeature lv2:hardRTCapable, urid:map ;
     lv2:extensionData state:interface ;
     ui:ui <{uri}#ui> ;

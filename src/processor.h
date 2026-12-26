@@ -4,22 +4,27 @@
 #include "abi.h"
 #include "ports.h"
 #include <math.h>
-#include <stdatomic.h>
-#include <complex.h>
+#include "atomic32.h"
 #define FFT_MIN 256
 #define FFT_DEFAULT 4096
 #define FFT_MAX 8192
 #define MAX_BINS (FFT_MAX/2+1)
 #define FFT_CHOICES 6
 #define PI_F 3.14159265358979323846f
-typedef float complex Complex;
+typedef struct {float re,im;} Complex;
+static inline Complex cx(float re,float im){Complex z={re,im};return z;}
+static inline Complex cx_add(Complex a,Complex b){return cx(a.re+b.re,a.im+b.im);}
+static inline Complex cx_sub(Complex a,Complex b){return cx(a.re-b.re,a.im-b.im);}
+static inline Complex cx_mul(Complex a,Complex b){return cx(a.re*b.re-a.im*b.im,a.re*b.im+a.im*b.re);}
+static inline Complex cx_scale(Complex a,float s){return cx(a.re*s,a.im*s);}
+static inline Complex cx_conj(Complex a){return cx(a.re,-a.im);}
 static inline float limit(float x,float lo,float hi) {return !(x>=lo)?lo:x>hi?hi:x;}
 static inline float safe_control(uint32_t p,float x) {
  return isfinite(x)?limit(x,specs[p].lo,specs[p].hi):specs[p].def;
 }
 static inline float amplitude(float dB) {return expf(dB*0.11512925465f);}
 static inline float power_db(float p) {return 10.0f*log10f(fmaxf(p,1e-16f));}
-static inline float magnitude2(Complex z) {float r=crealf(z),i=cimagf(z);return r*r+i*i;}
+static inline float magnitude2(Complex z) {return z.re*z.re+z.im*z.im;}
 static inline unsigned fft_size(unsigned index){return FFT_MIN<<index;}
 static inline unsigned fft_index(float v) {
  /* Nearest available power of two, including malformed/non-enumerated host values. */
@@ -40,10 +45,10 @@ typedef struct {
 } FFTPlan;
 typedef struct {
  /* Published profile and display data; shared only through lock-free atomics. */
- _Atomic uint32_t seq;
- _Atomic int valid, capturing, result, frames, clear_ack;
- _Atomic unsigned fft_n,print_n;
- _Atomic float sample_rate, print_rate, profile[MAX_BINS], meter_in[BANDS], meter_out[BANDS], meter_noise[BANDS], meter_gain[BANDS];
+ AtomicU32 seq;
+ AtomicI32 valid, capturing, result, frames, clear_ack;
+ AtomicU32 fft_n,print_n;
+ AtomicF32 sample_rate, print_rate, profile[MAX_BINS], meter_in[BANDS], meter_out[BANDS], meter_noise[BANDS], meter_gain[BANDS];
 } Telemetry;
 typedef struct {
  float rate;
