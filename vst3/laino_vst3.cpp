@@ -10,6 +10,7 @@
 #include "public.sdk/source/main/pluginfactory.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/base/ustring.h"
+#include "pluginterfaces/base/ibstream.h"
 #include "base/source/fstreamer.h"
 #include <algorithm>
 #include <array>

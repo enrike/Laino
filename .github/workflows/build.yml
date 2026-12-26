@@ -55,7 +55,7 @@ jobs:
       - name: Build Linux VST3 and validator
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVST3_SDK_ROOT="$PWD/sdk"
-          cmake --build build --target Laino validator --parallel 3
+          cmake --build build --target Laino validator laino_vst3_smoke --parallel 3
       - name: Validate and package VST3
         run: |
           bundle="$(find build -type d -name Laino.vst3 -print -quit)"
@@ -63,6 +63,9 @@ jobs:
           test -n "$bundle" && test -n "$validator"
           test -s "$bundle/Contents/x86_64-linux/Laino.so"
           xvfb-run -a "$validator" "$bundle"
+          smoke="$(find build -type f -name laino_vst3_smoke -perm -111 -print -quit)"
+          test -n "$smoke"
+          xvfb-run -a "$smoke" "$bundle"
           ldd "$bundle/Contents/x86_64-linux/Laino.so"
           if ldd "$bundle/Contents/x86_64-linux/Laino.so" | grep 'not found'; then exit 1; fi
           mkdir -p dist

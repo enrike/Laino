@@ -21,7 +21,7 @@ static float values[PORT_COUNT], in[2][1024], out[2][1024];
 static int width,height,writes;
 static void write_port(Handle ctrl,uint32_t port,uint32_t size,uint32_t format,const void *data) {
  (void)ctrl;
- assert(port>=P_LEARN&&port<P_LATENCY&&size==4&&format==0);
+ assert(port>=P_LEARN&&port<PORT_COUNT&&port!=P_LATENCY&&size==4&&format==0);
  memcpy(&values[port],data,4);writes++;
 }
 static int resize_ui(Handle h,int w,int ht){(void)h;width=w;height=ht;return 0;}

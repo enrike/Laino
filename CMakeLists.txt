@@ -30,7 +30,15 @@ smtg_setup_symbol_visibility()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(CAIRO REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11)
-smtg_add_vst3plugin(Laino vst3/laino_vst3.cpp src/processor.c src/editor.c)
+smtg_add_vst3plugin(Laino vst3/laino_vst3.cpp src/processor.c src/editor.c "${SDK_ROOT}/public.sdk/source/vst/vstsinglecomponenteffect.cpp")
 target_include_directories(Laino PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(Laino PRIVATE LAINO_VERSION="${PROJECT_VERSION}")
 target_link_libraries(Laino PRIVATE sdk PkgConfig::CAIRO PkgConfig::X11 m)
+
+# Test the installed/bundled VST3 through the SDK's real hosting loader.
+add_executable(laino_vst3_smoke tests/test_vst3.cpp
+  "${SDK_ROOT}/public.sdk/source/vst/hosting/module_linux.cpp")
+target_include_directories(laino_vst3_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(laino_vst3_smoke PRIVATE sdk_hosting PkgConfig::X11 ${CMAKE_DL_LIBS})
+# Keep assertions active in Release tests.
+target_compile_options(laino_vst3_smoke PRIVATE -UNDEBUG)
