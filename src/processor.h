@@ -6,9 +6,11 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <complex.h>
-#define FFT_N 4096
-#define HOP (FFT_N/4)
-#define BINS (FFT_N/2+1)
+#define FFT_MIN 256
+#define FFT_DEFAULT 4096
+#define FFT_MAX 8192
+#define MAX_BINS (FFT_MAX/2+1)
+#define FFT_CHOICES 6
 #define PI_F 3.14159265358979323846f
 typedef float complex Complex;
 static inline float limit(float x,float lo,float hi) {return !(x>=lo)?lo:x>hi?hi:x;}
@@ -18,27 +20,50 @@ static inline float safe_control(uint32_t p,float x) {
 static inline float amplitude(float dB) {return expf(dB*0.11512925465f);}
 static inline float power_db(float p) {return 10.0f*log10f(fmaxf(p,1e-16f));}
 static inline float magnitude2(Complex z) {float r=crealf(z),i=cimagf(z);return r*r+i*i;}
+static inline unsigned fft_size(unsigned index){return FFT_MIN<<index;}
+static inline unsigned fft_index(float v) {
+ /* Nearest available power of two, including malformed/non-enumerated host values. */
+ if(!isfinite(v))return 4;
+ unsigned index=0;
+ while(index+1<FFT_CHOICES && v>=1.5f*fft_size(index))index++;
+ return index;
+}
+static inline int valid_fft(unsigned n){return n>=FFT_MIN&&n<=FFT_MAX&&!(n&(n-1));}
+typedef struct {
+ unsigned n,hop,bins;
+ /* Each plan is prepared once at instantiate, never on the audio thread. */
+ float window[FFT_MAX];
+ Complex twiddle[FFT_MAX/2];
+ uint16_t bitrev[FFT_MAX];
+ unsigned char band[MAX_BINS],band0[MAX_BINS];
+ float frac[MAX_BINS],norm2[MAX_BINS];
+} FFTPlan;
 typedef struct {
  /* Published profile and display data; shared only through lock-free atomics. */
  _Atomic uint32_t seq;
  _Atomic int valid, capturing, result, frames, clear_ack;
- _Atomic float profile[BINS], meter_in[BANDS], meter_out[BANDS], meter_noise[BANDS], meter_gain[BANDS];
+ _Atomic unsigned fft_n,print_n;
+ _Atomic float sample_rate, print_rate, profile[MAX_BINS], meter_in[BANDS], meter_out[BANDS], meter_noise[BANDS], meter_gain[BANDS];
 } Telemetry;
 typedef struct {
  float rate;
  float *ports[PORT_COUNT];
  uint32_t profile_key,string_type;
  Telemetry view;
+ FFTPlan plans[FFT_CHOICES];
+ const FFTPlan *plan;
  /* Audio-thread-owned processing and capture buffers. */
- unsigned pos, warmup, nlearn;
- int learning, clear_held, use_profile, deactivated;
- float input[2][FFT_N], ola[2][FFT_N], window[FFT_N];
- Complex x[2][FFT_N], twiddle[FFT_N/2];
- uint16_t bitrev[FFT_N];
- unsigned char band[BINS], band0[BINS];
- float frac[BINS], norm2[BINS];
- float noise[BINS], learned[BINS], power_env[BINS];
- float noise_gain[BINS], dyn_gain[BINS], wanted[BINS];
+ unsigned pos, warmup, nlearn, learn_samples, print_n;
+ float print_rate;
+ int learning, clear_held, use_profile;
+ float input[2][FFT_MAX], ola[2][FFT_MAX];
+ Complex x[2][FFT_MAX];
+ /* Never alter the original print just because the active resolution changes. */
+ float print[MAX_BINS], noise[MAX_BINS], learned[MAX_BINS], power_env[MAX_BINS];
+ float noise_gain[MAX_BINS], dyn_gain[MAX_BINS], wanted[MAX_BINS];
  float control[PORT_COUNT], eq_smooth[BANDS], mix, trim, delta;
+ /* A size change is discontinuous in delay; declick the transition. */
+ float last_y[2], old_tail[2];
+ unsigned transition_pos, transition_len, fade_len;
 } Processor;
 #endif

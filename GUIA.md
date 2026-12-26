@@ -1,4 +1,4 @@
-# Guía rápida — Laino 0.2
+# Guía rápida — Laino 0.3
 
 ## Instalar en Ubuntu Studio / Ardour
 
@@ -9,7 +9,7 @@ mkdir -p ~/.lv2
 cp -r Laino.lv2 ~/.lv2/
 ```
 
-Abre Ardour, vuelve a escanear los plugins si es necesario, y busca Laino. Es un plugin estéreo LV2 para Linux x86-64, con identidad y URI distintos a Fira: puedes tener ambos instalados y no se modifica ninguna sesión antigua.
+Abre Ardour, vuelve a escanear los plugins si es necesario, y busca Laino. Es un plugin estéreo para Linux x86-64. Para VST3, instala la carpeta completa Laino.vst3 en ~/.vst3/. El formato LV2 conserva la URI y los índices de los parámetros de Laino 0.2; el VST3 es un identificador nuevo.
 
 Si solo se abre el editor genérico, asegúrate de tener todas las bibliotecas de sistema necesarias y de que el anfitrión admite la interfaz LV2 X11 con instance-access e idle. En Ubuntu las dependencias de interfaz habituales son libx11-6 y libcairo2.
 
@@ -36,13 +36,15 @@ No es un separador de voz mediante IA: funciona mejor con ruido estacionario y c
 - **Difference:** escucha la diferencia entre señal seca y la mezcla seleccionada; con Mix al 100 % es seco menos procesado.
 - **Output:** ajuste de ganancia final. No hay limitador, vigila los picos en el medidor del DAW.
 
-Cada módulo se puede combinar con los demás. Para una señal sin tratamiento: sin perfil activo o Reduction a 0, Dynamics en Off, Shape plano, Cross a 0, Difference apagado, Output a 0 dB. El retardo de 4096 muestras se mantiene para evitar cambios de latencia y el anfitrión debe compensarlo.
+Cada módulo se puede combinar con los demás. Para una señal sin tratamiento: sin perfil activo o Reduction a 0, Dynamics en Off, Shape plano, Cross a 0, Difference apagado, Output a 0 dB. El retardo coincide con el tamaño FFT elegido y el anfitrión debe compensarlo.
 
 ## Diferencias y límites
 
-- FFT fija de 4096 muestras: 92.9 ms a 44.1 kHz, 85.3 ms a 48 kHz. Adecuada para mezcla/edición, menos adecuada para tocar en directo a través del plugin.
+- FFT seleccionable: 256, 512, 1024, 2048, 4096 y 8192 muestras. A 48 kHz: 5.3, 10.7, 21.3, 42.7, 85.3 y 170.7 ms de latencia respectivamente (sin contar interfaz de audio). 4096 sigue siendo el valor inicial, por compatibilidad.
+- Los tamaños pequeños tienen menor precisión por frecuencia. Para cambios de FFT, detén el transporte; se reinicia el historial y se aplica un breve fundido. La compensación del DAW debe actualizarse.
+- Los perfiles se conservan en su resolución de captura y se convierten al tamaño activo. Si tienes un ruido tonal estrecho, vuelve a capturarlo con la resolución que finalmente utilices.
 - No se importan presets ni curvas de Fira/ReaFIR. La curva de 19 bandas sustituye al editor libre anterior.
 - La interfaz es de 1024 × 670 píxeles, fija, y necesita X11/XWayland.
 - Las pruebas automatizadas se han hecho con la biblioteca LV2 real, pero no se ha abierto físicamente el editor dentro de Ardour. La imagen de muestra contiene datos ilustrativos.
-- Código fuente incluido. No hay binarios de Windows/macOS en esta revisión.
+- Código fuente incluido. LV2 y VST3 para Linux; no hay binarios de Windows/macOS en esta revisión.
 - No se ha realizado una comprobación de marcas registradas o de posibles coincidencias de nombre.

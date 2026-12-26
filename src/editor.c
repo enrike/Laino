@@ -26,6 +26,8 @@ typedef struct {
  int override_redirect;void *screen;
 } XAttributes;
 extern int XGetWindowAttributes(Display,Window,XAttributes*);
+extern unsigned long XInternAtom(Display,const char*,int);
+extern int XChangeProperty(Display,Window,unsigned long,unsigned long,int,int,const unsigned char*,int);
 extern int XMapWindow(Display,Window), XDestroyWindow(Display,Window), XSelectInput(Display,Window,long), XFlush(Display), XCloseDisplay(Display), XNextEvent(Display,XEvent*), XPending(Display), XSetInputFocus(Display,Window,int,unsigned long);
 extern unsigned long XLookupKeysym(void*,int);
 extern Window XCreateSimpleWindow(Display,Window,int,int,unsigned,unsigned,unsigned,unsigned long,unsigned long);
@@ -67,6 +69,7 @@ static const Slider sliders[]={
 };
 #define SLIDERS (sizeof sliders/sizeof sliders[0])
 static const Rect cap={24,117,174,34},clear={206,117,82,34},delta={548,24,104,34},flat={916,373,84,29};
+static Rect fft_button(unsigned i){return (Rect){24+(int)i*44,614,42,26};}
 static const Rect modes[3]={{24,380,72,33},{98,380,76,33},{176,380,112,33}};
 static const char *bandnames[BANDS]={"31","44","63","88","125","177","250","354","500","707","1k","1.4k","2k","2.8k","4k","5.7k","8k","11k","16k"};
 typedef struct {
@@ -79,6 +82,8 @@ typedef struct {
  Surface surface,screen,logo;
  float val[PORT_COUNT],spectrum[BANDS],post[BANDS],noise[BANDS],atten[BANDS];
  int profile,capturing,result,frames,drag,selected,hover,dirty;
+ unsigned active_n;
+ float sample_rate;
  int clear_pending,clear_ack;
  uint64_t last;
 } Editor;
@@ -163,7 +168,7 @@ static void paint(Cairo c,Editor *e) {
  button(c,cap,capon?"Finish capture":"Capture noise",capon,1);
  button(c,clear,"Clear",0,e->profile&&!capon);
  char status[96];
- if(e->capturing)snprintf(status,sizeof status,"Capturing %.1f s",(double)e->frames*HOP/e->p->rate);
+ if(e->capturing)snprintf(status,sizeof status,"Capturing %.1f s",(double)e->frames*(e->active_n/4)/e->sample_rate);
  else if(capon)snprintf(status,sizeof status,"Waiting for audio...");
  else if(e->clear_pending)snprintf(status,sizeof status,"Clear pending...");
  else if(e->result==-1)snprintf(status,sizeof status,"Too short or quiet; %s",e->profile?"print kept":"try again");
@@ -176,9 +181,14 @@ static void paint(Cairo c,Editor *e) {
  const char *m[]={"Off","Gate","Compress"};
  for(int i=0;i<3;++i)button(c,modes[i],m[i],(int)(e->val[P_DYN_MODE]+.5f)==i,1);
  line(c,24,590,288,590,RULE,1);
- text(c,24,612,12,0,MUTED,"Stereo linked");
- snprintf(status,sizeof status,"4096 samples  /  %.1f ms",1000.0*FFT_N/e->p->rate);
- text(c,24,631,12,0,MUTED,status);
+ text(c,24,607,12,1,TEXT,"FFT size");
+ unsigned requested=fft_size(fft_index(e->val[P_FFT_SIZE]));
+ snprintf(status,sizeof status,"%.1f ms%s",1000.0*e->active_n/e->sample_rate,requested!=e->active_n?" / pending":"");
+ right(c,288,607,12,0,MUTED,status);
+ for(unsigned i=0;i<FFT_CHOICES;++i){
+  char label[8];snprintf(label,sizeof label,"%u",fft_size(i));
+  button(c,fft_button(i),label,requested==fft_size(i),!capon);
+ }
 
  rect(c,324,100,676,255,DARK);
  text(c,342,124,15,1,WHITE,"Spectrum");
@@ -227,10 +237,12 @@ static void paint(Cairo c,Editor *e) {
  text(c,662,633,12,0,MUTED,"to create a shared spectral texture.");
  line(c,24,649,1000,649,RULE,1);
  text(c,24,663,10,0,MUTED,"Right-click sliders to restore defaults");
- right(c,1000,663,10,0,MUTED,"v0.2");
+ right(c,1000,663,10,0,MUTED,"v0.3");
 }
 static void sync(Editor *e) {
  Telemetry *v=&e->p->view;
+ e->active_n=atomic_load(&v->fft_n);if(!valid_fft(e->active_n))e->active_n=FFT_DEFAULT;
+ e->sample_rate=atomic_load(&v->sample_rate);if(e->sample_rate<8000)e->sample_rate=48000;
  e->profile=atomic_load(&v->valid);e->capturing=atomic_load(&v->capturing);
  e->result=atomic_load(&v->result);e->frames=atomic_load(&v->frames);
  for(unsigned b=0;b<BANDS;++b) {
@@ -292,6 +304,10 @@ static void pointer(Editor *e,int type,int x,int y,unsigned button_id){
     e->clear_ack=atomic_load(&e->p->view.clear_ack);e->clear_pending=1;edit(e,P_CLEAR,1);return;
  }
  if(inside(delta,x,y)){edit(e,P_DELTA,e->val[P_DELTA]>.5f?0:1);return;}
+ for(unsigned i=0;i<FFT_CHOICES;++i)if(inside(fft_button(i),x,y)){
+   if(e->val[P_LEARN]<.5f)edit(e,P_FFT_SIZE,(float)fft_size(i));
+   return;
+ }
  if(inside(flat,x,y)){for(int b=0;b<BANDS;++b)edit(e,P_EQ0+b,0);e->selected=-1;return;}
  for(int i=0;i<3;++i)if(inside(modes[i],x,y)){edit(e,P_DYN_MODE,i);return;}
  if(s&&!disabled(e,s->port)){begin_drag(e,s->port);slider_drag(e,s,x);return;}
@@ -361,6 +377,8 @@ static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char
  e->display=XOpenDisplay(NULL);if(!e->display){cleanup(e);return NULL;}
  e->win=XCreateSimpleWindow(e->display,parent,0,0,WIDTH,HEIGHT,0,0,PAPER);
  if(!e->win){cleanup(e);return NULL;}
+ unsigned long xembed=XInternAtom(e->display,"_XEMBED_INFO",0),embed_info[2]={0,1};
+ if(xembed)XChangeProperty(e->display,e->win,xembed,xembed,32,0,(const unsigned char*)embed_info,2);
  /* KeyPress, ButtonPress/Release, Leave, PointerMotion, Exposure. */
  XSelectInput(e->display,e->win,1|4|8|32|64|32768);
  e->surface=cairo_image_surface_create(1,WIDTH,HEIGHT);
@@ -376,7 +394,7 @@ static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char
 }
 static void port_event(Handle h,uint32_t port,uint32_t size,uint32_t format,const void *data){
  Editor *e=h;
- if(port<P_LEARN||port>=P_LATENCY||size!=4||format||!data)return;
+ if(port<P_LEARN||port>=PORT_COUNT||port==P_LATENCY||size!=4||format||!data)return;
  float v;memcpy(&v,data,4);e->val[port]=safe_control(port,v);e->dirty=1;
 }
 static const IdleInterface iface={idle};
@@ -392,7 +410,7 @@ static void fake_write(Handle h,uint32_t p,uint32_t n,uint32_t f,const void *v){
 int main(int argc,char **argv){
  if(argc!=2)return 2;
  Processor *p=calloc(1,sizeof *p);if(!p)return 1;
- p->rate=48000;
+ p->rate=48000;atomic_init(&p->view.fft_n,FFT_DEFAULT);atomic_init(&p->view.sample_rate,48000);
  Editor e={0};init_values(&e,p);e.write=fake_write;
  if(!e.logo)return 6;
  e.profile=1;e.val[P_DEPTH]=24;e.val[P_BIAS]=3;e.val[P_DYN_MODE]=2;
@@ -410,6 +428,8 @@ int main(int argc,char **argv){
  pointer(&e,4,25+5,220,1);pointer(&e,5,25+5,220,1);
  if(e.val[P_DEPTH]>1)return 5;
  e.val[P_DEPTH]=24;e.selected=e.hover=-1;
+ pointer(&e,4,fft_button(1).x+10,625,1);if(e.val[P_FFT_SIZE]!=512)return 7;
+ e.val[P_FFT_SIZE]=FFT_DEFAULT;e.selected=e.hover=-1;
  e.surface=cairo_image_surface_create(1,WIDTH,HEIGHT);draw(&e);
  int res=cairo_surface_write_to_png(e.surface,argv[1]);
  cairo_surface_destroy(e.surface);cairo_surface_destroy(e.logo);free(p);return res?1:0;

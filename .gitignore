@@ -6,3 +6,5 @@
 /test-ui
 __pycache__/
 *.pyc
+/sdk/
+*.zip

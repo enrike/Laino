@@ -2,7 +2,7 @@
 
 ## Signal analysis and synthesis
 
-The processor uses a radix-2 decimation-in-time complex FFT of 4096 samples, with a hop of 1024 samples (75% overlap). The analysis and resynthesis windows are the same sine window:
+The processor uses a radix-2 decimation-in-time complex FFT of 256–8192 samples (powers of two), with a hop of N/4 (75% overlap). The default N=4096 preserves previous sessions. All six FFT plans are prepared outside the audio callback. The analysis and resynthesis windows are the same sine window:
 
 ```
 w[n] = sin(pi (n + 0.5) / N),    n = 0,...,N-1
@@ -14,7 +14,7 @@ Energy estimates use the maximum of the two channels' squared normalized bin mag
 
 ## Noise mask
 
-Capture computes an incremental arithmetic mean of normalized power for each bin. Four frames after capture starts are skipped to avoid the pre-capture contents of the analysis buffer. At least eight further frames and a non-silent signal are required. The previous profile remains intact when capture fails.
+Capture computes an incremental arithmetic mean of normalized power for each bin. Four frames after capture starts are skipped to avoid the pre-capture contents of the analysis buffer. At least eight further frames, 150 ms of analysed material and a non-silent signal are required. The previous profile remains intact when capture fails.
 
 During operation, the instantaneous bin power is regularized with a short asymmetric one-pole envelope. With estimated power P, learned noise power Q, sensitivity factor S = 10^(sensitivity/10), and attenuation floor a = 10^(-reduction/20), the gain is:
 
@@ -45,7 +45,11 @@ The final difference signal is the latency-aligned dry signal minus the selected
 
 All continuous parameters are exposed as normal LV2 float ports, so automation and generic editing remain available. The capture profile is stored independently of the ports with LV2 State: a tagged text representation with IEEE-754 float bits encoded as hex strings (no raw structs or native pointers). The audio thread publishes the profile and meters through lock-free atomics. State saving reads a consistent published snapshot; restoration is performed under the normal LV2 threading rules, not threadSafeRestore. The native UI uses instance access only for telemetry and writes controls through the host's UI port callback.
 
-The FFT size is fixed to keep delay and spectral profile resolution predictable. A different sample rate changes physical bin spacing; state restoration interpolates in Hz, but the profile should be recaptured for critical work.
+The original captured print (sample rate, size, and powers) is kept independently of the active FFT. When the FFT size or sample rate differs, the active noise spectrum is computed by integrating the overlapping frequency-bin cells, with power scaled to the target bin bandwidth; DC and Nyquist have separate normalization. This approximates broadband noise correctly but cannot recover exact fine tonal peaks from a previously coarse print. Changing back restores the original values exactly. SP2 state stores the native FFT size and rate; the earlier SP1 state is accepted as 4096 points. The existing LV2 port indices remain unchanged and the new optional FFT control is appended.
+
+The size change resets audio history, with a short fade from the last sample and back into the new delayed signal; it is not a continuous latency crossfade. The processing delay equals N and is reported to the host. Change the size with the transport stopped. Temporal coefficients depend on the hop duration, and neighboring-bin mask regularization is reduced for small FFTs to avoid excessive bandwidth.
+
+The Linux VST3 adapter uses the same C DSP and native X11 editor. It is a non-distributable single component (processor and controller share their own instance), uses the VST3 host run loop for UI updates, exposes normalized parameters, and stores the native noise print in component state. It publishes latency changes from controller/UI callbacks, not from the audio thread.
 
 ## References
 

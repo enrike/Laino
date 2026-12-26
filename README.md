@@ -20,11 +20,11 @@ Laino analyses incoming stereo audio in the frequency domain, allowing noise red
 
 ## Downloads
 
-See [GitHub Releases](https://github.com/enrike/Laino/releases) for published builds. The current target is **Linux x86-64 (LV2)** with a native X11/Cairo editor. Windows and macOS VST3 are not available in this version.
+See [GitHub Releases](https://github.com/enrike/Laino/releases) for published builds. The targets are **Linux x86-64 (LV2 and VST3)** with the same native X11/Cairo editor. Windows and macOS builds are not available.
 
-Laino has its own plugin URI and parameter layout; it does not migrate sessions or presets from other plugins.
+Laino 0.3 adds a selectable FFT without changing the existing LV2 plugin URI or parameter indices. The default remains 4096 to preserve 0.2 sessions, and 0.2 noise-print state is read automatically. LV2 and VST3 are separate plugin formats; a DAW cannot automatically swap one for the other.
 
-### Linux
+### Linux — LV2
 
 Extract the ZIP and copy the entire `Laino.lv2` directory to `~/.lv2/`:
 
@@ -34,6 +34,17 @@ cp -r Laino.lv2 ~/.lv2/
 ```
 
 Restart or rescan your DAW. The plugin is stereo only. The native editor requires X11 or XWayland, Cairo, and a host that supports LV2 X11 UI embedding, instance access and the idle interface. The standard parameter editor can still control the DSP and capture a noise print.
+
+### Linux — VST3
+
+Extract the ZIP and copy the complete `Laino.vst3` bundle to `~/.vst3/`:
+
+```sh
+mkdir -p ~/.vst3
+cp -r Laino.vst3 ~/.vst3/
+```
+
+Restart or rescan your VST3-compatible DAW. Do not copy just the module file. The editor uses VST3's X11 embedding and host run loop; a generic parameter editor can be used if the host cannot embed it.
 
 ## Controls
 
@@ -52,12 +63,13 @@ Restart or rescan your DAW. The plugin is stereo only. The native editor require
 | Mix | Blend between the aligned dry and processed signals. |
 | Difference | Monitor dry minus the selected dry/wet blend. |
 | Output | Final gain; Laino is not a limiter. |
+| FFT size | Select 256, 512, 1024, 2048, 4096 or 8192 samples. The label reports the active processing delay. |
 
 Click or drag a slider, or drag over the bands to paint the shape. Mouse wheel or arrow keys adjust selected values; right-click resets a control.
 
 For noise reduction, play a noise-only fragment, click **Capture noise**, wait about 1–3 seconds, and click **Finish capture**. Wait for *Noise print ready* before returning to the wanted material or saving your session. Start with moderate Reduction and Sensitivity; listen to Difference to check that you are not removing wanted content. Capture passes through the aligned original spectrum, while Mix, Difference and Output remain available. A capture that is too short or quiet does not erase the previous noise print.
 
-Noise profiles are stored as LV2 state. The profile is mapped to absolute frequency if the sample rate changes, but recapturing is recommended for critical work. Finishing or clearing a profile requires the host to process audio.
+Noise profiles are stored in the plugin state in both formats. The original captured power spectrum is retained at its native resolution and sample rate. When either changes, the active profile is rebinned in Hz with bandwidth scaling, so switching back does not accumulate interpolation error. Recapture at the intended resolution for narrow tonal noise or critical work. Finishing or clearing a profile requires the host to process audio.
 
 The display shows per-bin peaks grouped into the nineteen frequency bands, before Mix, Difference and Output. The short top marks show noise/dynamics attenuation; the display is not a broadband peak meter.
 
@@ -70,11 +82,36 @@ sudo apt install build-essential pkg-config libx11-dev libcairo2-dev liblilv-0-0
 sh build.sh --preview
 python3 tests/test_dsp.py
 python3 tests/test_lilv.py
+python3 tests/test_fft_sizes.py
 ```
 
-GitHub Actions builds the LV2 plugin, runs the DSP and state tests, verifies host discovery through Lilv and checks the native editor with Xvfb before creating the release ZIP. The preview is generated from the same renderer as the live editor.
+Build the VST3 with CMake and the [VST3 SDK](https://github.com/steinbergmedia/vst3sdk) v3.8.0_build_66:
 
-Laino uses a fixed 4096-sample FFT with 75% overlap. It reports 4096 samples of latency (92.9 ms at 44.1 kHz, 85.3 ms at 48 kHz), making it more suitable for restoration, mixing and offline editing than low-latency live monitoring. The noise estimator targets stationary noise rather than separating voices or instruments. Tests cover synthetic signals and the actual LV2 ABI; evaluation on real-world recordings and testing inside Ardour are still pending.
+```sh
+sudo apt install cmake ninja-build
+git clone --branch v3.8.0_build_66 --recurse-submodules https://github.com/steinbergmedia/vst3sdk.git sdk
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVST3_SDK_ROOT="$PWD/sdk"
+cmake --build build --target Laino validator --parallel
+```
+
+GitHub Actions builds both formats, runs the DSP/state and resolution tests, verifies LV2 discovery through Lilv, checks the embedded X11 editor with Xvfb, and runs the Steinberg VST3 validator before release packaging. The preview is generated from the same renderer as the live editor.
+
+## Resolution and latency
+
+All sizes use a 75% overlap. Latency equals the selected FFT size and is reported to the DAW. The following figures are processing delay only, not hardware/driver round-trip latency.
+
+| FFT | 44.1 kHz | 48 kHz | Bin width at 48 kHz |
+| ---: | ---: | ---: | ---: |
+| 256 | 5.8 ms | 5.3 ms | 187.5 Hz |
+| 512 | 11.6 ms | 10.7 ms | 93.8 Hz |
+| 1024 | 23.2 ms | 21.3 ms | 46.9 Hz |
+| 2048 | 46.4 ms | 42.7 ms | 23.4 Hz |
+| 4096 (default) | 92.9 ms | 85.3 ms | 11.7 Hz |
+| 8192 | 185.8 ms | 170.7 ms | 5.9 Hz |
+
+Use 256 or 512 for low-latency monitoring, and 2048–8192 for detailed restoration, especially low-frequency or tonal noise. Changing the FFT while audio is running briefly clears the overlap-add history; the transition is faded to reduce clicks, but it is not gapless. Change it with the transport stopped, and let the DAW update its delay compensation. FFT size is not an automation target.
+
+Tests cover exact neutral reconstruction at every size and sample rates through 192 kHz, aligned Difference and Mix, switching, remapped noise prints, and compatibility with older LV2 state. A private speech-recording experiment with controlled added noise showed an improvement at all six resolutions; this is not a perceptual guarantee or a clean-reference benchmark for real-world noise separation. Live DAW testing remains pending.
 
 See [DSP notes](DSP.md) for formulas and references, and the [Spanish quick guide](GUIA.md).
 

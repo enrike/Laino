@@ -5,16 +5,17 @@
 #include <inttypes.h>
 #include <float.h>
 
-static void fft(Processor *p,Complex *x,int inverse) {
-    for(unsigned i=0;i<FFT_N;++i) {
-        unsigned j=p->bitrev[i];
+static void fft(const FFTPlan *plan,Complex *x,int inverse) {
+    unsigned n=plan->n;
+    for(unsigned i=0;i<n;++i) {
+        unsigned j=plan->bitrev[i];
         if(j>i){Complex t=x[i];x[i]=x[j];x[j]=t;}
     }
-    for(unsigned step=2;step<=FFT_N;step*=2) {
-        unsigned half=step/2, stride=FFT_N/step;
-        for(unsigned base=0;base<FFT_N;base+=step)
+    for(unsigned step=2;step<=n;step*=2) {
+        unsigned half=step/2, stride=n/step;
+        for(unsigned base=0;base<n;base+=step)
             for(unsigned j=0;j<half;++j) {
-                Complex w=p->twiddle[j*stride];
+                Complex w=plan->twiddle[j*stride];
                 if(inverse)w=conjf(w);
                 Complex a=x[base+j],b=w*x[base+j+half];
                 x[base+j]=a+b;x[base+j+half]=a-b;
@@ -22,15 +23,73 @@ static void fft(Processor *p,Complex *x,int inverse) {
     }
 }
 
+static void prepare_plan(FFTPlan *plan,unsigned n,float rate) {
+    plan->n=n;plan->hop=n/4;plan->bins=n/2+1;
+    double sum=0;
+    for(unsigned i=0;i<n;++i) {
+        plan->window[i]=sinf(PI_F*(i+.5f)/n);sum+=plan->window[i];
+        unsigned j=0,x=i;
+        for(unsigned k=n;k>1;k>>=1){j=(j<<1)|(x&1);x>>=1;}
+        plan->bitrev[i]=(uint16_t)j;
+    }
+    for(unsigned k=0;k<n/2;++k) {
+        double angle=-6.2831853071795864769*k/n;
+        plan->twiddle[k]=(float)cos(angle)+I*(float)sin(angle);
+    }
+    for(unsigned k=0;k<plan->bins;++k) {
+        float hz=k*rate/n;
+        float b=limit(2*log2f(fmaxf(hz,31.25f)/31.25f),0,BANDS-1);
+        plan->band0[k]=(unsigned char)b;plan->frac[k]=b-plan->band0[k];
+        plan->band[k]=(unsigned char)(b+.5f);
+        float norm=(float)((k==0||k==n/2?1:2)/sum);plan->norm2[k]=norm*norm;
+    }
+}
+
+/* Rebin the immutable capture by overlap of frequency cells. For flat noise,
+ * per-bin power scales with bandwidth. A narrow tonal print learned at a
+ * coarser resolution cannot reveal its exact frequency at a finer resolution.
+ * Do not extrapolate beyond the original Nyquist or accumulate resampling error.
+ */
+static void remap_print(Processor *p) {
+    unsigned n=p->plan->n,bins=p->plan->bins;
+    memset(p->noise,0,sizeof p->noise);
+    if(!p->use_profile)return;
+    if(n==p->print_n&&p->rate==p->print_rate){
+        memcpy(p->noise,p->print,bins*sizeof(float));return;
+    }
+    unsigned old_last=p->print_n/2;
+    double old_step=(double)p->print_rate/p->print_n,new_step=(double)p->rate/n;
+    double old_nyquist=p->print_rate*.5,new_nyquist=p->rate*.5;
+    for(unsigned k=0;k<bins;++k){
+        double lo=fmax(0,(k-.5)*new_step),hi=fmin(fmin(new_nyquist,old_nyquist),(k+.5)*new_step);
+        if(hi<=lo)continue;
+        unsigned i=(unsigned)floor(lo/old_step+.5);
+        double total=0;
+        for(;i<=old_last;++i){
+            double a=fmax(0,(i-.5)*old_step),b=fmin(old_nyquist,(i+.5)*old_step);
+            if(a>=hi)break;
+            double overlap=fmax(0,fmin(b,hi)-fmax(a,lo));
+            double value=p->print[i]*(i==0||i==old_last?4.:1.);
+            total+=value*overlap/old_step;
+        }
+        /* DC and Nyquist have half-width cells and one-sided amplitude normalization. */
+        p->noise[k]=(float)(total*(k==0||k==bins-1?.5:1.));
+    }
+}
+
 static void publish_profile(Processor *p,int valid) {
+    p->use_profile=valid;
+    remap_print(p);
     atomic_fetch_add(&p->view.seq,1);
-    for(unsigned k=0;k<BINS;++k) atomic_store(&p->view.profile[k],valid?p->noise[k]:0);
+    atomic_store(&p->view.print_n,p->print_n);
+    atomic_store(&p->view.print_rate,p->print_rate);
+    unsigned bins=p->print_n/2+1;
+    for(unsigned k=0;k<bins;++k)atomic_store(&p->view.profile[k],valid?p->print[k]:0);
     atomic_store(&p->view.valid,valid);
     atomic_fetch_add(&p->view.seq,1);
-    p->use_profile=valid;
 }
 static void begin_capture(Processor *p) {
-    p->nlearn=0;p->warmup=FFT_N/HOP;
+    p->nlearn=0;p->learn_samples=0;p->warmup=4;
     memset(p->learned,0,sizeof p->learned);
     p->learning=1;
     atomic_store(&p->view.result,0);
@@ -39,10 +98,11 @@ static void begin_capture(Processor *p) {
 }
 static void finish_capture(Processor *p) {
     float maxp=0;
-    for(unsigned k=0;k<BINS;++k) maxp=fmaxf(maxp,p->learned[k]);
-    if(p->nlearn>=8 && maxp>1e-12f) {
+    for(unsigned k=0;k<p->plan->bins;++k) maxp=fmaxf(maxp,p->learned[k]);
+    if(p->nlearn>=8 && p->learn_samples>=(unsigned)(p->rate*.15f) && maxp>1e-12f) {
         /* Average power, not peak-hold: less bias from isolated noise spikes. */
-        memcpy(p->noise,p->learned,sizeof p->noise);
+        p->print_n=p->plan->n;p->print_rate=p->rate;
+        memcpy(p->print,p->learned,p->plan->bins*sizeof(float));
         publish_profile(p,1);
         atomic_store(&p->view.result,1);
     } else {
@@ -53,7 +113,8 @@ static void finish_capture(Processor *p) {
     atomic_store(&p->view.capturing,0);
 }
 static void clear_profile(Processor *p) {
-    memset(p->noise,0,sizeof p->noise);
+    memset(p->print,0,sizeof p->print);
+    p->print_n=FFT_DEFAULT;p->print_rate=p->rate;
     publish_profile(p,0);
     atomic_store(&p->view.result,0);
     if(p->learning)begin_capture(p);
@@ -62,6 +123,34 @@ static void clear_profile(Processor *p) {
 static float read_control(Processor *p,unsigned k) {
     return p->ports[k]?safe_control(k,*p->ports[k]):specs[k].def;
 }
+static void reset_history(Processor *p,unsigned index,int transition) {
+    p->plan=&p->plans[index];
+    unsigned n=p->plan->n;
+    if(transition){
+        p->old_tail[0]=p->last_y[0];p->old_tail[1]=p->last_y[1];
+        p->fade_len=(unsigned)fmaxf(1,fminf(p->rate*.005f,n*.5f));
+        p->transition_pos=0;p->transition_len=n+p->fade_len;
+        /* A partially learned spectrum must never mix FFT resolutions. */
+        if(p->learning)begin_capture(p);
+    }else{
+        p->transition_len=p->transition_pos=0;
+        p->last_y[0]=p->last_y[1]=0;
+    }
+    memset(p->input,0,sizeof p->input);memset(p->ola,0,sizeof p->ola);
+    memset(p->power_env,0,sizeof p->power_env);
+    p->pos=0;
+    for(unsigned k=0;k<p->plan->bins;++k)p->noise_gain[k]=p->dyn_gain[k]=1;
+    remap_print(p);
+    /* Publish the selected delay and clear the old-resolution display. */
+    atomic_store(&p->view.fft_n,n);
+    for(unsigned b=0;b<BANDS;++b){
+        atomic_store(&p->view.meter_in[b],-160);
+        atomic_store(&p->view.meter_out[b],-160);
+        atomic_store(&p->view.meter_noise[b],-160);
+        atomic_store(&p->view.meter_gain[b],0);
+    }
+}
+
 static void controls(Processor *p) {
     for(unsigned k=P_LEARN;k<P_LATENCY;++k) p->control[k]=read_control(p,k);
     int learn=p->control[P_LEARN]>=.5f,clear=p->control[P_CLEAR]>=.5f;
@@ -69,10 +158,19 @@ static void controls(Processor *p) {
     if(!learn&&p->learning)finish_capture(p);
     if(clear&&!p->clear_held){clear_profile(p);atomic_fetch_add(&p->view.clear_ack,1);}
     p->clear_held=clear;
+    unsigned index=fft_index(read_control(p,P_FFT_SIZE));
+    p->control[P_FFT_SIZE]=(float)fft_size(index);
+    if(p->plan!=&p->plans[index])reset_history(p,index,1);
 }
 
 static void frame(Processor *p) {
-    const float dt=HOP/p->rate;
+    const FFTPlan *plan=p->plan;
+    const unsigned n=plan->n,bins=plan->bins;
+    const float dt=plan->hop/p->rate;
+    /* Match the original 4096@48k envelope time constants at every hop size. */
+    const float ref=1024.f/48000;
+    const float env_rise=1-powf(.28f,dt/ref),env_fall=1-powf(.77f,dt/ref);
+    const float neighbor=.16f*fminf(1,n/4096.f);
     const float fall=1-expf(-dt/(p->control[P_RESPONSE]*.001f));
     const float rise=1-expf(-dt/.012f);
     const float eqa=1-expf(-dt/.025f);
@@ -87,23 +185,24 @@ static void frame(Processor *p) {
         atten[b]=1;
     }
     for(unsigned c=0;c<2;++c) {
-        for(unsigned i=0;i<FFT_N;++i) p->x[c][i]=p->window[i]*p->input[c][(p->pos+i)&(FFT_N-1)];
-        fft(p,p->x[c],0);
+        for(unsigned i=0;i<n;++i) p->x[c][i]=plan->window[i]*p->input[c][(p->pos+i)&(n-1)];
+        fft(plan,p->x[c],0);
     }
     int collect=p->learning&&p->warmup==0;
     if(p->learning&&p->warmup)p->warmup--;
     if(collect&&p->nlearn<1000000000U)p->nlearn++;
+    if(collect&&p->learn_samples<0x7fffffffu)p->learn_samples+=plan->hop;
     /* Stereo-linked estimates: both channels get the same mask. */
-    for(unsigned k=0;k<BINS;++k) {
-        float power=fmaxf(magnitude2(p->x[0][k]),magnitude2(p->x[1][k]))*p->norm2[k];
-        unsigned b=p->band[k];
+    for(unsigned k=0;k<bins;++k) {
+        float power=fmaxf(magnitude2(p->x[0][k]),magnitude2(p->x[1][k]))*plan->norm2[k];
+        unsigned b=plan->band[k];
         in[b]=fmaxf(in[b],power);
         noise[b]=fmaxf(noise[b],p->noise[k]);
         if(collect)p->learned[k]+=(power-p->learned[k])/p->nlearn;
         /* Short, asymmetric power envelope retains transients, but reduces
            dependence on single stochastic FFT frames. */
         float old=p->power_env[k];
-        p->power_env[k]=old+(power-old)*(power>old?.72f:.23f);
+        p->power_env[k]=old+(power-old)*(power>old?env_rise:env_fall);
         float g=1;
         if(!p->learning&&p->use_profile&&depth>0) {
             /* Bounded power-domain spectral subtraction. */
@@ -113,10 +212,10 @@ static void frame(Processor *p) {
         p->wanted[k]=g;
     }
     if(collect)atomic_store(&p->view.frames,(int)p->nlearn);
-    for(unsigned k=0;k<BINS;++k) {
-        unsigned lo=k?k-1:k,hi=k+1<BINS?k+1:k;
+    for(unsigned k=0;k<bins;++k) {
+        unsigned lo=k?k-1:k,hi=k+1<bins?k+1:k;
         /* Narrow three-bin mask regularization, only in the attenuation path. */
-        float want=.16f*p->wanted[lo]+.68f*p->wanted[k]+.16f*p->wanted[hi];
+        float want=neighbor*p->wanted[lo]+(1-2*neighbor)*p->wanted[k]+neighbor*p->wanted[hi];
         want=limit(want,floor,1);
         float g=p->noise_gain[k];
         g+=(want-g)*(want>g?rise:fall);
@@ -131,8 +230,8 @@ static void frame(Processor *p) {
         dg+=(d-dg)*(d<dg?rise:fall);
         if(mode==0||p->learning)dg=1;
         p->dyn_gain[k]=dg;
-        unsigned b0=p->band0[k],b1=b0+1<BANDS?b0+1:b0;
-        float eq=p->eq_smooth[b0]+p->frac[k]*(p->eq_smooth[b1]-p->eq_smooth[b0]);
+        unsigned b0=plan->band0[k],b1=b0+1<BANDS?b0+1:b0;
+        float eq=p->eq_smooth[b0]+plan->frac[k]*(p->eq_smooth[b1]-p->eq_smooth[b0]);
         float mask=p->learning?1:g*dg*eq;
         Complex l=p->x[0][k]*mask,r=p->x[1][k]*mask;
         if(cross>0&&!p->learning) {
@@ -143,17 +242,17 @@ static void frame(Processor *p) {
             Complex texture=(lm+rm>1e-20f)?(l*r)*(2/(lm+rm)):0;
             l+=(texture-l)*cross;r+=(texture-r)*cross;
         }
-        if(k==0||k==FFT_N/2){l=crealf(l);r=crealf(r);}
+        if(k==0||k==n/2){l=crealf(l);r=crealf(r);}
         p->x[0][k]=l;p->x[1][k]=r;
-        if(k!=0&&k!=FFT_N/2){p->x[0][FFT_N-k]=conjf(l);p->x[1][FFT_N-k]=conjf(r);}
-        unsigned b=p->band[k];
-        out[b]=fmaxf(out[b],fmaxf(magnitude2(l),magnitude2(r))*p->norm2[k]);
+        if(k!=0&&k!=n/2){p->x[0][n-k]=conjf(l);p->x[1][n-k]=conjf(r);}
+        unsigned b=plan->band[k];
+        out[b]=fmaxf(out[b],fmaxf(magnitude2(l),magnitude2(r))*plan->norm2[k]);
         atten[b]=fminf(atten[b],g*dg);
     }
     for(unsigned c=0;c<2;++c) {
-        fft(p,p->x[c],1);
-        for(unsigned i=0;i<FFT_N;++i)
-            p->ola[c][(p->pos+i)&(FFT_N-1)]+=crealf(p->x[c][i])*p->window[i]/(2*FFT_N);
+        fft(plan,p->x[c],1);
+        for(unsigned i=0;i<n;++i)
+            p->ola[c][(p->pos+i)&(n-1)]+=crealf(p->x[c][i])*plan->window[i]/(2*n);
     }
     const float decay=dt*24;
     for(unsigned b=0;b<BANDS;++b) {
@@ -174,25 +273,17 @@ static Handle instantiate(const Descriptor *d,double rate,const char *path,Featu
     p->rate=(float)rate;
     URIDMap *m=feature(features,LV "ext/urid#map");
     if(m){p->profile_key=m->map(m->handle,PLUGIN_URI "#noise-print");p->string_type=m->map(m->handle,LV "ext/atom#String");}
-    double sum=0;
-    for(unsigned i=0;i<FFT_N;++i) {
-        p->window[i]=sinf(PI_F*(i+.5f)/FFT_N);sum+=p->window[i];
-        unsigned j=0,x=i;
-        for(unsigned k=FFT_N;k>1;k>>=1){j=(j<<1)|(x&1);x>>=1;}
-        p->bitrev[i]=(uint16_t)j;
-    }
-    for(unsigned k=0;k<FFT_N/2;++k) {
-        double angle=-6.2831853071795864769*k/FFT_N;
-        p->twiddle[k]=(float)cos(angle)+I*(float)sin(angle);
-    }
-    for(unsigned k=0;k<BINS;++k) {
-        float hz=k*p->rate/FFT_N;
-        float b=limit(2*log2f(fmaxf(hz,31.25f)/31.25f),0,BANDS-1);
-        p->band0[k]=(unsigned char)b;p->frac[k]=b-p->band0[k];p->band[k]=(unsigned char)(b+.5f);
-        float n=(float)((k==0||k==FFT_N/2?1:2)/sum);p->norm2[k]=n*n;
+    for(unsigned i=0;i<FFT_CHOICES;++i)prepare_plan(&p->plans[i],fft_size(i),p->rate);
+    p->plan=&p->plans[fft_index(FFT_DEFAULT)];
+    p->print_n=FFT_DEFAULT;p->print_rate=p->rate;
+    for(unsigned k=0;k<MAX_BINS;++k){
         atomic_init(&p->view.profile[k],0);
         p->noise_gain[k]=p->dyn_gain[k]=1;
     }
+    atomic_init(&p->view.fft_n,FFT_DEFAULT);
+    atomic_init(&p->view.sample_rate,p->rate);
+    atomic_init(&p->view.print_n,FFT_DEFAULT);
+    atomic_init(&p->view.print_rate,p->rate);
     atomic_init(&p->view.seq,0);atomic_init(&p->view.valid,0);
     atomic_init(&p->view.capturing,0);atomic_init(&p->view.result,0);
     atomic_init(&p->view.frames,0);atomic_init(&p->view.clear_ack,0);
@@ -212,27 +303,32 @@ static void connect(Handle h,uint32_t k,void *data) {
 }
 static void activate(Handle h) {
     Processor *p=h;
-    memset(p->input,0,sizeof p->input);memset(p->ola,0,sizeof p->ola);
-    memset(p->power_env,0,sizeof p->power_env);
-    p->pos=0;p->learning=0;p->nlearn=0;
-    p->clear_held=0;
+    p->learning=0;p->nlearn=0;p->learn_samples=0;p->clear_held=0;
     atomic_store(&p->view.capturing,0);
-    for(unsigned k=0;k<BINS;++k)p->noise_gain[k]=p->dyn_gain[k]=1;
-    for(unsigned b=0;b<BANDS;++b){
-        p->eq_smooth[b]=amplitude(read_control(p,P_EQ0+b));
-        atomic_store(&p->view.meter_in[b],-160);
-        atomic_store(&p->view.meter_out[b],-160);
-        atomic_store(&p->view.meter_noise[b],-160);
-        atomic_store(&p->view.meter_gain[b],0);
-    }
+    reset_history(p,fft_index(read_control(p,P_FFT_SIZE)),0);
+    for(unsigned b=0;b<BANDS;++b)p->eq_smooth[b]=amplitude(read_control(p,P_EQ0+b));
     p->mix=read_control(p,P_MIX)*.01f;
     p->trim=amplitude(read_control(p,P_GAIN));
     p->delta=read_control(p,P_DELTA)>=.5f;
+    if(p->ports[P_LATENCY])*p->ports[P_LATENCY]=(float)p->plan->n;
+}
+EXPORT int laino_set_rate(Handle h,double rate) {
+    Processor *p=h;
+    if(!p||!isfinite(rate)||rate<8000||rate>384000)return 0;
+    if(p->rate==(float)rate)return 1;
+    p->rate=(float)rate;
+    for(unsigned i=0;i<FFT_CHOICES;++i)prepare_plan(&p->plans[i],fft_size(i),p->rate);
+    atomic_store(&p->view.sample_rate,p->rate);
+    if(p->learning){p->learning=0;atomic_store(&p->view.capturing,0);}
+    reset_history(p,fft_index(read_control(p,P_FFT_SIZE)),0);
+    if(p->ports[P_LATENCY])*p->ports[P_LATENCY]=(float)p->plan->n;
+    return 1;
 }
 static void run(Handle h,uint32_t n) {
     Processor *p=h;
     controls(p);
-    if(p->ports[P_LATENCY])*p->ports[P_LATENCY]=FFT_N;
+    const unsigned size=p->plan->n,hop=p->plan->hop;
+    if(p->ports[P_LATENCY])*p->ports[P_LATENCY]=(float)size;
     const float mix=p->control[P_MIX]*.01f,delta=p->control[P_DELTA]>=.5f,trim=amplitude(p->control[P_GAIN]);
     const float a=1-expf(-1/(.012f*p->rate));
     for(unsigned i=0;i<n;++i) {
@@ -244,12 +340,21 @@ static void run(Handle h,uint32_t n) {
             /* Aligned dry path, including during delta listening. */
             float merged=dry+(wet-dry)*p->mix;
             float y=(merged+(dry-2*merged)*p->delta)*p->trim;
-            if(p->ports[P_OUT_L+c])p->ports[P_OUT_L+c][i]=isfinite(y)?y:0;
+            if(p->transition_pos<p->transition_len){
+                unsigned t=p->transition_pos;
+                if(t<p->fade_len)y=p->old_tail[c]*(1-(float)(t+1)/p->fade_len);
+                else if(t<size)y=0;
+                else y*=limit((float)(t-size+1)/p->fade_len,0,1);
+            }
+            y=isfinite(y)?y:0;
+            p->last_y[c]=y;
+            if(p->ports[P_OUT_L+c])p->ports[P_OUT_L+c][i]=y;
             p->input[c][pos]=isfinite(in[c])?limit(in[c],-1e6f,1e6f):0;
             p->ola[c][pos]=0;
         }
-        p->pos=(pos+1)&(FFT_N-1);
-        if((p->pos&(HOP-1))==0)frame(p);
+        if(p->transition_pos<p->transition_len)p->transition_pos++;
+        p->pos=(pos+1)&(size-1);
+        if((p->pos&(hop-1))==0)frame(p);
     }
 }
 static void deactivate(Handle h) {
@@ -265,23 +370,26 @@ static float unbits(uint32_t x){float f;memcpy(&f,&x,4);return f;}
 static int save_state(Handle h,Store store,void *context,uint32_t flags,Features fs) {
     (void)flags;(void)fs;Processor *p=h;
     if(!p->profile_key||!p->string_type)return 4;
-    float snapshot[BINS];int valid=0,ok=0;
+    float snapshot[MAX_BINS],sr=0;unsigned size=0;int valid=0,ok=0;
     for(unsigned retry=0;retry<128;++retry) {
         uint32_t a=atomic_load(&p->view.seq);
         valid=atomic_load(&p->view.valid);
-        for(unsigned k=0;k<BINS;++k)snapshot[k]=atomic_load(&p->view.profile[k]);
+        size=atomic_load(&p->view.print_n);sr=atomic_load(&p->view.print_rate);
+        if(!valid_fft(size))continue;
+        if(valid)for(unsigned k=0;k<size/2+1;++k)snapshot[k]=atomic_load(&p->view.profile[k]);
         if(!(a&1)&&a==atomic_load(&p->view.seq)){ok=1;break;}
     }
     if(!ok)return 1;
-    char data[32+8*BINS];
-    int n=snprintf(data,sizeof data,"SP1:%08" PRIx32 ":%d:",bits(p->rate),valid);
+    char data[40+8*MAX_BINS];
+    int n=snprintf(data,sizeof data,"SP2:%08" PRIx32 ":%04x:%d:",bits(sr),size,valid);
     if(n<0)return 1;
-    if(valid)for(unsigned k=0;k<BINS;++k){snprintf(data+n,9,"%08" PRIx32,bits(snapshot[k]));n+=8;}
+    if(valid)for(unsigned k=0;k<size/2+1;++k){snprintf(data+n,9,"%08" PRIx32,bits(snapshot[k]));n+=8;}
     return store(context,p->profile_key,data,(size_t)n+1,p->string_type,3);
 }
-static int readhex(const char *s,uint32_t *v) {
+
+static int readhex(const char *s,unsigned count,uint32_t *v) {
     uint32_t x=0;
-    for(int i=0;i<8;++i){
+    for(unsigned i=0;i<count;++i){
         unsigned c=(unsigned char)s[i],d;
         if(c>='0'&&c<='9')d=c-'0';
         else if(c>='a'&&c<='f')d=c-'a'+10;
@@ -291,38 +399,47 @@ static int readhex(const char *s,uint32_t *v) {
     }
     *v=x;return 1;
 }
+/* Decode without mutating the processor. Reused by the VST3 state reader. */
+static int decode_print(const char *s,size_t size,unsigned *fft,float *rate,int *valid,float *old){
+    if(!s||size<16||s[size-1]!=0||s[12]!=':')return 0;
+    uint32_t nb=FFT_DEFAULT,ratebits=0;
+    size_t prefix=15,valid_i=13;
+    if(!strncmp(s,"SP2:",4)){
+        prefix=20;valid_i=18;
+        if(size<prefix+1||s[17]!=':'||!readhex(s+13,4,&nb)||!valid_fft(nb))return 0;
+    }else if(strncmp(s,"SP1:",4))return 0;
+    if(s[prefix-1]!=':'||!readhex(s+4,8,&ratebits))return 0;
+    float sr=unbits(ratebits);
+    if(!isfinite(sr)||sr<8000||sr>384000)return 0;
+    *fft=nb;*rate=sr;
+    if(s[valid_i]=='0'&&size==prefix+1){*valid=0;return 1;}
+    unsigned bins=nb/2+1;
+    if(s[valid_i]!='1'||size!=prefix+8*bins+1)return 0;
+    for(unsigned k=0;k<bins;++k) {
+        uint32_t b;if(!readhex(s+prefix+8*k,8,&b))return 0;
+        float value=unbits(b);
+        if(!isfinite(value)||value<0||value>1e14f)return 0;
+        if(old)old[k]=value;
+    }
+    *valid=1;return 1;
+}
+EXPORT int laino_validate_profile(const char *s,size_t size) {
+    unsigned n;float sr;int valid;
+    return decode_print(s,size,&n,&sr,&valid,NULL);
+}
 static int restore_state(Handle h,Retrieve get,void *context,uint32_t flags,Features fs) {
     (void)flags;(void)fs;Processor *p=h;
     if(!p->profile_key||!p->string_type)return 4;
     size_t size=0;uint32_t type=0,f=0;
     const char *s=get(context,p->profile_key,&size,&type,&f);
-    if(!s){clear_profile(p);return 0;}
-    /* Prefix SP1: + 8 hex digits + :[01]: */
-    const size_t prefix=15;
-    if(size<prefix+1||s[size-1]!=0||type!=p->string_type||strncmp(s,"SP1:",4)||s[12]!=':'||s[14]!=':')return 2;
-    uint32_t ratebits=0;
-    if(!readhex(s+4,&ratebits))return 2;
-    float sr=unbits(ratebits);
-    if(!isfinite(sr)||sr<8000||sr>384000)return 2;
-    if(s[13]=='0'&&size==prefix+1){clear_profile(p);return 0;}
-    if(s[13]!='1'||size!=prefix+8*BINS+1)return 2;
-    float old[BINS];
-    for(unsigned k=0;k<BINS;++k) {
-        uint32_t b;if(!readhex(s+prefix+8*k,&b))return 2;
-        old[k]=unbits(b);
-        if(!isfinite(old[k])||old[k]<0||old[k]>1e14f)return 2;
-    }
-    /* Restore in absolute Hz if the project sample rate changes. The
-       changed bin bandwidth makes this an approximation; capture anew for
-       critical restoration. Do not extrapolate beyond the old Nyquist. */
-    for(unsigned k=0;k<BINS;++k){
-        float x=k*p->rate/sr;
-        if(x>BINS-1)p->noise[k]=0;
-        else {
-            unsigned i=(unsigned)x,j=i+1<BINS?i+1:i;
-            p->noise[k]=old[i]+(x-i)*(old[j]-old[i]);
-        }
-    }
+    if(!s){p->learning=0;atomic_store(&p->view.capturing,0);clear_profile(p);return 0;}
+    unsigned nb=0;float sr=0;int valid=0;
+    float old[MAX_BINS];
+    if(type!=p->string_type||!decode_print(s,size,&nb,&sr,&valid,old))return 2;
+    p->learning=0;atomic_store(&p->view.capturing,0);
+    if(!valid){clear_profile(p);return 0;}
+    p->print_n=nb;p->print_rate=sr;
+    memcpy(p->print,old,(nb/2+1)*sizeof(float));
     publish_profile(p,1);atomic_store(&p->view.result,0);return 0;
 }
 static const StateInterface state={save_state,restore_state};

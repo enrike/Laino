@@ -48,5 +48,21 @@ struct UIDescriptor {
 };
 typedef struct {int (*idle)(Handle);} IdleInterface;
 typedef struct {Handle handle; int (*ui_resize)(Handle,int,int);} UIResize;
-typedef struct {Handle handle; void (*touch)(Handle,uint32_t,_Bool);} UITouch;
+#ifdef __cplusplus
+typedef bool LainoBool;
+extern "C" {
+#else
+typedef _Bool LainoBool;
+#endif
+typedef struct {Handle handle; void (*touch)(Handle,uint32_t,LainoBool);} UITouch;
+EXPORT const Descriptor *lv2_descriptor(uint32_t);
+EXPORT const UIDescriptor *lv2ui_descriptor(uint32_t);
+/* Shared native engine wrapper API, also used by the Linux VST3 adapter.
+ * Reconfigure only with processing inactive; the DSP instance stays at a
+ * stable address for the editor and its original profile is preserved. */
+EXPORT int laino_set_rate(Handle,double);
+EXPORT int laino_validate_profile(const char*,size_t);
+#ifdef __cplusplus
+}
+#endif
 #endif

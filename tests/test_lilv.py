@@ -23,10 +23,10 @@ node=uri(base)
 plugin=call('plugins_get_by_uri',P,[P,P],all_plugins,node)
 assert plugin and call('plugin_verify',C.c_bool,[P],plugin)
 ports=call('plugin_get_num_ports',U,[P],plugin)
-assert ports==37,ports
+assert ports==38,ports
 assert call('plugin_has_latency',C.c_bool,[P],plugin)
 lat=call('plugin_get_latency_port_index',U,[P],plugin)
-assert lat==ports-1
+assert lat==36
 uis=call('plugin_get_uis',P,[P],plugin)
 assert call('uis_size',C.c_size_t,[P],uis)==1
 # Lilv exposes these first fields for its inline run/connect functions.
@@ -38,7 +38,7 @@ def method(i,*types):return C.CFUNCTYPE(None,P,*types)(inst.desc[i])
 connect=method(2,U,P);run=method(4,U)
 ctrl=[F(0) for _ in range(ports-4)]
 ctrl[2].value=24;ctrl[3].value=3;ctrl[4].value=100
-ctrl[6].value=-45;ctrl[7].value=3;ctrl[8].value=24;ctrl[10].value=100
+ctrl[6].value=-45;ctrl[7].value=3;ctrl[8].value=24;ctrl[10].value=100;ctrl[37-4].value=4096
 for i,v in enumerate(ctrl):connect(inst.handle,i+4,C.cast(C.byref(v),P))
 method(3)(inst.handle)
 x=np.random.default_rng(42).normal(0,.1,(2,16384)).astype('float32')
@@ -48,7 +48,7 @@ for i in range(0,x.shape[1],311):
   connect(inst.handle,c,x[c,i:].ctypes.data)
   connect(inst.handle,2+c,y[c,i:].ctypes.data)
  run(inst.handle,min(311,x.shape[1]-i))
-assert ctrl[-1].value==4096
+assert ctrl[36-4].value==4096
 assert np.max(np.abs(y[:,4096:]-x[:,:-4096]))<2e-6
 method(5)(inst.handle);call('instance_free',None,[P],ptr)
 call('uis_free',None,[P],uis)

@@ -105,6 +105,11 @@ int main(void) {
  click(display,child,idle,ui,250,134,1);assert(values[P_CLEAR]==1);
  d->run(dsp,1024);pump(display,idle,ui);assert(values[P_CLEAR]==0);
  assert(writes>=12&&values[P_LATENCY]==4096);
+ /* FFT selection is a new, appended optional input port. */
+ click(display,child,idle,ui,45,625,1);assert(values[P_FFT_SIZE]==256);
+ d->run(dsp,1024);pump(display,idle,ui);assert(values[P_LATENCY]==256);
+ click(display,child,idle,ui,221,625,1);assert(values[P_FFT_SIZE]==4096);
+ d->run(dsp,1024);pump(display,idle,ui);assert(values[P_LATENCY]==4096);
  u->cleanup(ui);
  XDestroyWindow(display,parent);XCloseDisplay(display);
  d->deactivate(dsp);d->cleanup(dsp);dlclose(ulib);dlclose(dlib);

@@ -43,6 +43,7 @@ enum Port {
  P_EQ17,
  P_EQ18,
  P_LATENCY,
+ P_FFT_SIZE,
  PORT_COUNT };
 typedef struct {float def,lo,hi;} PortSpec;
 static const PortSpec specs[PORT_COUNT] = {
@@ -82,6 +83,7 @@ static const PortSpec specs[PORT_COUNT] = {
  { 0.000000f, -24.000000f, 24.000000f },
  { 0.000000f, -24.000000f, 24.000000f },
  { 0.000000f, -24.000000f, 24.000000f },
- { 4096.000000f, 4096.000000f, 4096.000000f },
+ { 4096.000000f, 256.000000f, 8192.000000f },
+ { 4096.000000f, 256.000000f, 8192.000000f },
 };
 #endif

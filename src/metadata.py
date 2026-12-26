@@ -39,7 +39,9 @@ def freq_label(f):
  return (f"{f/1000:.2g}k" if f>=1000 else f"{f:.0f}")
 for i,f in enumerate(freqs):
  ports.append((f'EQ{i}',f'eq_{i+1:02}',f'Shape {freq_label(f)} Hz (dB)',0,-24,24,'db'))
-ports.append(('LATENCY','latency','Latency',4096,4096,4096,'latency'))
+ports.append(('LATENCY','latency','Latency',4096,256,8192,'latency'))
+# Append rather than insert: all 0.2 port indices remain stable.
+ports.append(('FFT_SIZE','fft_size','FFT size',4096,256,8192,'fft manual'))
 header = ['/* SPDX-License-Identifier: GPL-3.0-or-later */','#ifndef SPECTRAL_PORTS_H','#define SPECTRAL_PORTS_H',
  f'#define APP_NAME "{name}"',f'#define PLUGIN_URI "{uri}"','#define UI_URI PLUGIN_URI "#ui"','#define BANDS 19',
  'enum Port {'] + [f' P_{p[0]},' for p in ports] + [' PORT_COUNT };',
@@ -76,6 +78,9 @@ for idx,(ident,sym,label,d,lo,hi,flags) in enumerate(ports):
   if flags=='mode':
    props+=['lv2:portProperty lv2:integer, lv2:enumeration',
     'lv2:scalePoint '+', '.join(f'[ rdfs:label "{n}" ; rdf:value {i} ]' for i,n in enumerate(['Off','Gate','Compress']))]
+  if 'fft' in flags:
+   props+=['lv2:portProperty lv2:integer, lv2:enumeration, lv2:connectionOptional',
+    'lv2:scalePoint '+', '.join(f'[ rdfs:label "{n}" ; rdf:value {n} ]' for n in (256,512,1024,2048,4096,8192))]
   if flags=='latency': props+=['lv2:designation lv2:latency','lv2:portProperty lv2:reportsLatency, lv2:integer','units:unit units:frame']
   elif flags in ('db','ms','pct'):props+=[f'units:unit units:{flags}']
  ps.append('[ '+' ; '.join(props)+' ]')
@@ -83,7 +88,7 @@ for idx,(ident,sym,label,d,lo,hi,flags) in enumerate(ports):
 <{uri}> a lv2:Plugin, lv2:SpectralPlugin ;
     doap:name "{name}" ;
     doap:license <https://www.gnu.org/licenses/gpl-3.0.html> ;
-    lv2:minorVersion 0 ; lv2:microVersion 2 ;
+    lv2:minorVersion 2 ; lv2:microVersion 0 ;
     lv2:optionalFeature lv2:hardRTCapable, urid:map ;
     lv2:extensionData state:interface ;
     ui:ui <{uri}#ui> ;

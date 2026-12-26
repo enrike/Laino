@@ -35,7 +35,7 @@ lib.lv2_descriptor.argtypes=[U];lib.lv2_descriptor.restype=DP
 desc=lib.lv2_descriptor(0);assert desc and not lib.lv2_descriptor(1)
 d=desc.contents
 state=C.cast(d.extra(b'http://lv2plug.in/ns/ext/state#interface'),C.POINTER(State)).contents
-defaults={'DEPTH':24,'BIAS':3,'RESPONSE':100,'THRESHOLD':-45,'RATIO':3,'RANGE':24,'MIX':100}
+defaults={'DEPTH':24,'BIAS':3,'RESPONSE':100,'THRESHOLD':-45,'RATIO':3,'RANGE':24,'MIX':100,'FFT_SIZE':4096}
 class Plugin:
     def __init__(self,rate=48000,**settings):
         self.rate=rate;self.ids={}
@@ -68,7 +68,7 @@ class Plugin:
                 d.connect(self.obj,2+c,V(y[c,pos:].ctypes.data))
             d.run(self.obj,n);pos+=n;i+=1
         assert np.isfinite(y).all()
-        assert self.ctrl[P['LATENCY']].value==N
+        assert self.ctrl[P['LATENCY']].value==self.ctrl[P['FFT_SIZE']].value
         return y
     def save(self):
         data=[]
@@ -91,7 +91,7 @@ class Plugin:
     def profile(self,noise):
         self.set('LEARN',1);self.process(noise)
         self.set('LEARN',0);self.process(np.zeros(128))
-        s=self.save();assert s[1][13:14]==b'1'
+        s=self.save();assert s[1][18:19]==b'1'
         return s
 
 def rms(x):return np.sqrt(np.mean(np.asarray(x,dtype='float64')**2))
@@ -106,99 +106,100 @@ def snr(x,y):
     coeff=float(np.dot(x,y)/np.dot(x,x));err=y-x*coeff
     return 20*np.log10(rms(x*coeff)/max(rms(err),1e-16)),20*np.log10(abs(coeff))
 
-rng=np.random.default_rng(42)
-t0=time.monotonic()
-for rate in (44100,48000,96000):
-    a=rng.normal(0,.1,(2,rate)).astype('float32')
+if __name__=="__main__":
+    rng=np.random.default_rng(42)
+    t0=time.monotonic()
+    for rate in (44100,48000,96000):
+        a=rng.normal(0,.1,(2,rate)).astype('float32')
+        with Plugin(rate) as p:
+            y=p.process(a)
+            err=float(np.max(np.abs(y[:,N:]-a[:,:-N])))
+            assert err<2e-6,(rate,err)
+            assert np.max(np.abs(y[:,:N]))<2e-6
+            print(f'Transparency {rate} Hz, 4096-sample alignment: max error {err:.3g}')
+    rate=48000
+    with Plugin(rate,EQ10=6) as p:
+        x=tone(1000,.1,rate);y=p.process(x);g=tone_gain(y,x,rate)
+        assert 5.5<g<6.2,g
+        print(f'EQ 1 kHz band +6 dB: {g:+.2f} dB')
+        x=tone(4000,.1,rate);y=p.process(x);g=tone_gain(y,x,rate)
+        assert abs(g)<.2,g
+        print(f'Unchanged 4 kHz band: {g:+.2f} dB')
+    with Plugin(rate,DYN_MODE=1,THRESHOLD=-40,RANGE=24,RATIO=3) as p:
+        x=tone(1000,.001,rate);g=tone_gain(p.process(x),x,rate)
+        assert -24.2<g<-23.5,g
+        print(f'Gate, quiet signal: {g:+.2f} dB')
+        x=tone(1000,.3,rate);g=tone_gain(p.process(x),x,rate)
+        assert -1<g<.3,g
+        print(f'Gate, loud signal: {g:+.2f} dB')
+    with Plugin(rate,DYN_MODE=2,THRESHOLD=-30,RATIO=4,RANGE=60) as p:
+        x=tone(1000,.4,rate);g=tone_gain(p.process(x),x,rate)
+        assert -20<g<-9,g
+        print(f'Spectral compressor: {g:+.2f} dB')
+    noise=rng.normal(0,.035,(2,rate*3)).astype('float32')
+    with Plugin(rate,DEPTH=30,BIAS=3) as p:
+        profile=p.profile(noise)
+        n=rng.normal(0,.035,(2,rate*3)).astype('float32')
+        y=p.process(n)
+        reduction=gain(n[:,rate:-N],y[:,rate+N:])
+        assert reduction<-10,reduction
+        print(f'Learned broadband noise: {reduction:+.2f} dB RMS reduction')
+        wanted=tone(1000,.12,rate,3).astype('float32')
+        mixed=np.stack([wanted,wanted])+n
+        y=p.process(mixed)
+        ref=wanted[rate:-N]
+        base,tone0=snr(ref,mixed[0,rate:-N])
+        after,tone1=snr(ref,y[0,rate+N:])
+        print(f'Tone + broadband noise SNR: {base:.2f} -> {after:.2f} dB; tone change {tone1:+.2f} dB')
+        assert after-base>6 and abs(tone1)<2,(base,after,tone1)
+        # A too-short capture must not delete the previous profile.
+        p.set('LEARN',1);p.process(np.zeros(2048));p.set('LEARN',0);p.process(np.zeros(128))
+        assert p.save()[1]==profile[1]
+        # Explicit clear should remove the profile.
+        p.set('CLEAR',1);p.process(np.zeros(128));p.set('CLEAR',0);p.process(np.zeros(128))
+        assert p.save()[1][18:19]==b'0'
+    with Plugin(rate,DEPTH=30,BIAS=3) as p:
+        p.restore(profile)
+        assert p.save()[1]==profile[1]
+        print('Noise profile state round-trip: byte exact')
+        n=rng.normal(0,.03,(2,rate*2)).astype('float32')
+        wet=p.process(n)
+    with Plugin(rate,DEPTH=30,BIAS=3,DELTA=1) as p:
+        p.restore(profile)
+        res=p.process(n)
+        err=np.max(np.abs(wet[:,N:]+res[:,N:]-n[:,:-N]))
+        assert err<1e-6,err
+        print(f'Difference + processed = delayed dry: max error {err:.3g}')
+    with Plugin(rate,DEPTH=30,BIAS=3,MIX=0) as p:
+        p.restore(profile)
+        y=p.process(n)
+        assert np.max(np.abs(y[:,N:]-n[:,:-N]))<1e-6
+    with Plugin(44100) as p:
+        p.restore(profile)
+        assert p.save()[1]==profile[1]
+        p.process(np.zeros(9000))
+        key,data,typ,flags=profile
+        p.restore((key,data[:-2]+b'!\0',typ,flags),expected=2)
+        print('Cross-rate state restoration and malformed-state rejection: OK')
+    # tonal noise test with adjacent useful tone
+    h=tone(60,.025,rate,3)+tone(120,.012,rate,3)
+    with Plugin(rate,DEPTH=36,BIAS=6) as p:
+        p.profile(h)
+        sig=tone(1500,.1,rate,3)
+        y=p.process(h+sig)[0,rate+N:]
+        base,_=snr(sig[rate:-N],(h+sig)[rate:-N]);after,tg=snr(sig[rate:-N],y)
+        print(f'Hum + tone SNR: {base:.2f} -> {after:.2f} dB; tone change {tg:+.2f} dB')
+        assert after-base>10 and abs(tg)<1
+    with Plugin(rate,CROSS=100) as p:
+        x=np.stack([tone(1000,.1,rate),tone(1000,.15,rate)])
+        y=p.process(x)
+        assert np.max(np.abs(y[0]-y[1]))<1e-6
+        assert rms(y[0,N:])<.2
+        print('Cross texture: shared stereo spectrum, bounded level')
+    # Real-time benchmark with variable host block sizes (includes Python overhead).
     with Plugin(rate) as p:
-        y=p.process(a)
-        err=float(np.max(np.abs(y[:,N:]-a[:,:-N])))
-        assert err<2e-6,(rate,err)
-        assert np.max(np.abs(y[:,:N]))<2e-6
-        print(f'Transparency {rate} Hz, 4096-sample alignment: max error {err:.3g}')
-rate=48000
-with Plugin(rate,EQ10=6) as p:
-    x=tone(1000,.1,rate);y=p.process(x);g=tone_gain(y,x,rate)
-    assert 5.5<g<6.2,g
-    print(f'EQ 1 kHz band +6 dB: {g:+.2f} dB')
-    x=tone(4000,.1,rate);y=p.process(x);g=tone_gain(y,x,rate)
-    assert abs(g)<.2,g
-    print(f'Unchanged 4 kHz band: {g:+.2f} dB')
-with Plugin(rate,DYN_MODE=1,THRESHOLD=-40,RANGE=24,RATIO=3) as p:
-    x=tone(1000,.001,rate);g=tone_gain(p.process(x),x,rate)
-    assert -24.2<g<-23.5,g
-    print(f'Gate, quiet signal: {g:+.2f} dB')
-    x=tone(1000,.3,rate);g=tone_gain(p.process(x),x,rate)
-    assert -1<g<.3,g
-    print(f'Gate, loud signal: {g:+.2f} dB')
-with Plugin(rate,DYN_MODE=2,THRESHOLD=-30,RATIO=4,RANGE=60) as p:
-    x=tone(1000,.4,rate);g=tone_gain(p.process(x),x,rate)
-    assert -20<g<-9,g
-    print(f'Spectral compressor: {g:+.2f} dB')
-noise=rng.normal(0,.035,(2,rate*3)).astype('float32')
-with Plugin(rate,DEPTH=30,BIAS=3) as p:
-    profile=p.profile(noise)
-    n=rng.normal(0,.035,(2,rate*3)).astype('float32')
-    y=p.process(n)
-    reduction=gain(n[:,rate:-N],y[:,rate+N:])
-    assert reduction<-10,reduction
-    print(f'Learned broadband noise: {reduction:+.2f} dB RMS reduction')
-    wanted=tone(1000,.12,rate,3).astype('float32')
-    mixed=np.stack([wanted,wanted])+n
-    y=p.process(mixed)
-    ref=wanted[rate:-N]
-    base,tone0=snr(ref,mixed[0,rate:-N])
-    after,tone1=snr(ref,y[0,rate+N:])
-    print(f'Tone + broadband noise SNR: {base:.2f} -> {after:.2f} dB; tone change {tone1:+.2f} dB')
-    assert after-base>6 and abs(tone1)<2,(base,after,tone1)
-    # A too-short capture must not delete the previous profile.
-    p.set('LEARN',1);p.process(np.zeros(2048));p.set('LEARN',0);p.process(np.zeros(128))
-    assert p.save()[1]==profile[1]
-    # Explicit clear should remove the profile.
-    p.set('CLEAR',1);p.process(np.zeros(128));p.set('CLEAR',0);p.process(np.zeros(128))
-    assert p.save()[1][13:14]==b'0'
-with Plugin(rate,DEPTH=30,BIAS=3) as p:
-    p.restore(profile)
-    assert p.save()[1]==profile[1]
-    print('Noise profile state round-trip: byte exact')
-    n=rng.normal(0,.03,(2,rate*2)).astype('float32')
-    wet=p.process(n)
-with Plugin(rate,DEPTH=30,BIAS=3,DELTA=1) as p:
-    p.restore(profile)
-    res=p.process(n)
-    err=np.max(np.abs(wet[:,N:]+res[:,N:]-n[:,:-N]))
-    assert err<1e-6,err
-    print(f'Difference + processed = delayed dry: max error {err:.3g}')
-with Plugin(rate,DEPTH=30,BIAS=3,MIX=0) as p:
-    p.restore(profile)
-    y=p.process(n)
-    assert np.max(np.abs(y[:,N:]-n[:,:-N]))<1e-6
-with Plugin(44100) as p:
-    p.restore(profile)
-    assert p.save()[1][13:14]==b'1'
-    p.process(np.zeros(9000))
-    key,data,typ,flags=profile
-    p.restore((key,data[:-2]+b'!\0',typ,flags),expected=2)
-    print('Cross-rate state restoration and malformed-state rejection: OK')
-# tonal noise test with adjacent useful tone
-h=tone(60,.025,rate,3)+tone(120,.012,rate,3)
-with Plugin(rate,DEPTH=36,BIAS=6) as p:
-    p.profile(h)
-    sig=tone(1500,.1,rate,3)
-    y=p.process(h+sig)[0,rate+N:]
-    base,_=snr(sig[rate:-N],(h+sig)[rate:-N]);after,tg=snr(sig[rate:-N],y)
-    print(f'Hum + tone SNR: {base:.2f} -> {after:.2f} dB; tone change {tg:+.2f} dB')
-    assert after-base>10 and abs(tg)<1
-with Plugin(rate,CROSS=100) as p:
-    x=np.stack([tone(1000,.1,rate),tone(1000,.15,rate)])
-    y=p.process(x)
-    assert np.max(np.abs(y[0]-y[1]))<1e-6
-    assert rms(y[0,N:])<.2
-    print('Cross texture: shared stereo spectrum, bounded level')
-# Real-time benchmark with variable host block sizes (includes Python overhead).
-with Plugin(rate) as p:
-    x=rng.normal(0,.05,(2,rate*5)).astype('float32')
-    start=time.monotonic();p.process(x);elapsed=time.monotonic()-start
-    print(f'5 s stereo processing: {elapsed:.3f} s wall time ({5/elapsed:.1f}x real time)')
-    assert elapsed<5
-print(f'All audio/state tests passed ({time.monotonic()-t0:.2f} s).')
+        x=rng.normal(0,.05,(2,rate*5)).astype('float32')
+        start=time.monotonic();p.process(x);elapsed=time.monotonic()-start
+        print(f'5 s stereo processing: {elapsed:.3f} s wall time ({5/elapsed:.1f}x real time)')
+        assert elapsed<5
+    print(f'All audio/state tests passed ({time.monotonic()-t0:.2f} s).')

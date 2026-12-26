@@ -27,6 +27,7 @@ jobs:
           test -s Laino.lv2/processor.so && test -s Laino.lv2/editor.so
           /usr/bin/python3 tests/test_dsp.py
           /usr/bin/python3 tests/test_lilv.py
+          /usr/bin/python3 tests/test_fft_sizes.py
       - name: Test embedded X11 editor
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror tests/test_ui.c -o test-ui $(pkg-config --cflags --libs x11) -lm -ldl
@@ -34,7 +35,7 @@ jobs:
       - name: Package LV2 with source and license
         run: |
           mkdir -p dist
-          cp -r Laino.lv2 assets src tests build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
+          cp -r Laino.lv2 assets src tests vst3 CMakeLists.txt build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
           (cd dist && zip -qr ../Laino-LV2-Linux-x64.zip .)
           unzip -t Laino-LV2-Linux-x64.zip
       - uses: actions/upload-artifact@v4
@@ -43,12 +44,44 @@ jobs:
           path: Laino-LV2-Linux-x64.zip
           if-no-files-found: error
 
+  vst3-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake ninja-build pkg-config libx11-dev libcairo2-dev libx11-xcb-dev libxcb-util-dev libxkbcommon-dev xvfb xauth zip
+      - name: Fetch pinned VST3 SDK
+        run: git clone --depth 1 --branch v3.8.0_build_66 --recurse-submodules --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git sdk
+      - name: Build Linux VST3 and validator
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVST3_SDK_ROOT="$PWD/sdk"
+          cmake --build build --target Laino validator --parallel 3
+      - name: Validate and package VST3
+        run: |
+          bundle="$(find build -type d -name Laino.vst3 -print -quit)"
+          validator="$(find build -type f -name validator -perm -111 -print -quit)"
+          test -n "$bundle" && test -n "$validator"
+          test -s "$bundle/Contents/x86_64-linux/Laino.so"
+          xvfb-run -a "$validator" "$bundle"
+          ldd "$bundle/Contents/x86_64-linux/Laino.so"
+          if ldd "$bundle/Contents/x86_64-linux/Laino.so" | grep 'not found'; then exit 1; fi
+          mkdir -p dist
+          cp -r "$bundle" assets src tests vst3 CMakeLists.txt build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
+          cp sdk/LICENSE.txt dist/VST3-SDK-LICENSE.txt
+          (cd dist && zip -qr ../Laino-VST3-Linux-x64.zip .)
+          unzip -t Laino-VST3-Linux-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Laino-VST3-Linux-x64
+          path: Laino-VST3-Linux-x64.zip
+          if-no-files-found: error
+
   publish:
-    needs: lv2-linux
+    needs: [lv2-linux, vst3-linux]
     if: >-
       (github.event_name == 'push' &&
        (startsWith(github.ref, 'refs/tags/v') ||
-        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.2.0]')))) ||
+        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.3.0]')))) ||
       (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
@@ -58,6 +91,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: Laino-LV2-Linux-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: Laino-VST3-Linux-x64
       - name: Publish tested build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,5 +111,5 @@ jobs:
             test "$existing" = "$TARGET" || { echo "Release already points to another commit; bump VERSION."; exit 1; }
             echo "Release for this commit already exists."
           else
-            gh release create "$tag" Laino-LV2-Linux-x64.zip --target "$TARGET" --title "Laino $tag" --notes "Initial Linux x86-64 LV2 release: modular spectral restoration and transformation with original ixi audio interface. Includes source, license and installation instructions. Windows/macOS builds are not included. Live DAW testing is pending."
+            gh release create "$tag" Laino-LV2-Linux-x64.zip Laino-VST3-Linux-x64.zip --target "$TARGET" --title "Laino $tag" --notes "Selectable 256–8192 sample FFT, latency reporting and profile remapping with 0.2 LV2 state compatibility. Linux x86-64 LV2 and VST3 builds share the native editor and DSP. Includes source, licenses and installation instructions. Live DAW testing is pending."
           fi
