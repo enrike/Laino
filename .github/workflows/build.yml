@@ -1,0 +1,79 @@
+name: Build and test Laino
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the tested version as a GitHub Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  lv2-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and test dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libx11-dev libcairo2-dev liblilv-0-0 python3-numpy xvfb xauth zip
+      - name: Build and test LV2
+        run: |
+          sh build.sh --preview
+          test -s Laino.lv2/processor.so && test -s Laino.lv2/editor.so
+          /usr/bin/python3 tests/test_dsp.py
+          /usr/bin/python3 tests/test_lilv.py
+      - name: Test embedded X11 editor
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror tests/test_ui.c -o test-ui $(pkg-config --cflags --libs x11) -lm -ldl
+          xvfb-run -a ./test-ui
+      - name: Package LV2 with source and license
+        run: |
+          mkdir -p dist
+          cp -r Laino.lv2 assets src tests build.sh NAME VERSION LICENSE README.md THIRD_PARTY.md DSP.md GUIA.md dist/
+          (cd dist && zip -qr ../Laino-LV2-Linux-x64.zip .)
+          unzip -t Laino-LV2-Linux-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Laino-LV2-Linux-x64
+          path: Laino-LV2-Linux-x64.zip
+          if-no-files-found: error
+
+  publish:
+    needs: lv2-linux
+    if: >-
+      (github.event_name == 'push' &&
+       (startsWith(github.ref, 'refs/tags/v') ||
+        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.2.0]')))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Laino-LV2-Linux-x64
+      - name: Publish tested build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -eu
+          tag="v$(cat VERSION)"
+          if [[ "$REF" == refs/tags/* && "${REF#refs/tags/}" != "$tag" ]]; then
+            echo "Tag disagrees with VERSION"; exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            existing="$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)"
+            test "$existing" = "$TARGET" || { echo "Release already points to another commit; bump VERSION."; exit 1; }
+            echo "Release for this commit already exists."
+          else
+            gh release create "$tag" Laino-LV2-Linux-x64.zip --target "$TARGET" --title "Laino $tag" --notes "Initial Linux x86-64 LV2 release: modular spectral restoration and transformation with original ixi audio interface. Includes source, license and installation instructions. Windows/macOS builds are not included. Live DAW testing is pending."
+          fi

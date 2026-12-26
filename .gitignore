@@ -1,0 +1,8 @@
+/Laino.lv2/*.so
+/Preview.png
+/preview-render
+/dist/
+/build/
+/test-ui
+__pycache__/
+*.pyc

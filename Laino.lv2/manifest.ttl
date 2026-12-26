@@ -1,0 +1,16 @@
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+@prefix ui: <http://lv2plug.in/ns/extensions/ui#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix pp: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<urn:laino:spectral:1> a lv2:Plugin ;
+    lv2:binary <processor.so> ;
+    rdfs:seeAlso <plugin.ttl> .
+<urn:laino:spectral:1#ui> a ui:X11UI ;
+    ui:binary <editor.so> ;
+    rdfs:seeAlso <plugin.ttl> .

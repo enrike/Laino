@@ -1,0 +1,48 @@
+# Guía rápida — Laino 0.2
+
+## Instalar en Ubuntu Studio / Ardour
+
+Descomprime el ZIP, abre la terminal dentro de la carpeta que contiene Laino.lv2 y ejecuta:
+
+```sh
+mkdir -p ~/.lv2
+cp -r Laino.lv2 ~/.lv2/
+```
+
+Abre Ardour, vuelve a escanear los plugins si es necesario, y busca Laino. Es un plugin estéreo LV2 para Linux x86-64, con identidad y URI distintos a Fira: puedes tener ambos instalados y no se modifica ninguna sesión antigua.
+
+Si solo se abre el editor genérico, asegúrate de tener todas las bibliotecas de sistema necesarias y de que el anfitrión admite la interfaz LV2 X11 con instance-access e idle. En Ubuntu las dependencias de interfaz habituales son libx11-6 y libcairo2.
+
+## Reducir ruido
+
+1. Localiza un fragmento que contenga exclusivamente el ruido que deseas quitar (ruido de fondo, ventilación, un zumbido, etc.).
+2. Reprodúcelo y pulsa **Capture noise**. Déjalo entre uno y tres segundos. No incluyas material que desees conservar.
+3. Pulsa **Finish capture** y espera a que el estado diga **Noise print ready**.
+4. Escucha el resto de la grabación. Ajusta **Reduction** (límite, dB), **Sensitivity** (cuánto ruido estima el algoritmo) y **Response** (velocidad de cierre del enmascaramiento). Un punto de partida moderado es 12–24 dB de reducción, sensibilidad entre 0 y +3 dB y 100 ms de respuesta.
+5. Con **Difference** puedes escuchar lo que estás eliminando. Si reconoces demasiada voz o instrumento, reduce Sensitivity o Reduction. Desactiva Difference para escuchar la señal tratada.
+6. Guarda la sesión después de terminar la captura; el perfil se almacena como estado LV2 cuando el anfitrión soporta la extensión State y URID Map.
+
+Clear elimina el perfil. Una captura demasiado corta o silenciosa no destruye el perfil anterior. Si el transporte está parado y el DAW no procesa audio, la orden queda pendiente hasta que vuelva a ejecutar el plugin.
+
+No es un separador de voz mediante IA: funciona mejor con ruido estacionario y con una muestra representativa. Un ruido variable, transitorios o material superpuesto a la señal útil pueden causar pérdida de contenido o artefactos metálicos.
+
+## Otros usos
+
+- **Gate:** atenúa bandas por debajo de un umbral de pico por bin FFT. Ratio es la pendiente de expansión, Range el máximo de atenuación.
+- **Compress:** comprime bandas por encima del umbral. El control Ratio es la relación de compresión, Range limita la reducción.
+- **Spectral shape:** edita los 19 controles con el ratón, rueda o teclas de dirección cuando el control esté seleccionado. Clic derecho restaura su valor inicial. Flat vuelve a una curva plana. Las bandas están espaciadas cada media octava.
+- **Cross texture:** cruza amplitud y fase de ambos canales. A 100 % el resultado es un espectro común en ambos canales. Úsalo como tratamiento experimental, no como corrección transparente.
+- **Mix:** mezcla paralela; la entrada seca está compensada con el mismo retardo que el procesador.
+- **Difference:** escucha la diferencia entre señal seca y la mezcla seleccionada; con Mix al 100 % es seco menos procesado.
+- **Output:** ajuste de ganancia final. No hay limitador, vigila los picos en el medidor del DAW.
+
+Cada módulo se puede combinar con los demás. Para una señal sin tratamiento: sin perfil activo o Reduction a 0, Dynamics en Off, Shape plano, Cross a 0, Difference apagado, Output a 0 dB. El retardo de 4096 muestras se mantiene para evitar cambios de latencia y el anfitrión debe compensarlo.
+
+## Diferencias y límites
+
+- FFT fija de 4096 muestras: 92.9 ms a 44.1 kHz, 85.3 ms a 48 kHz. Adecuada para mezcla/edición, menos adecuada para tocar en directo a través del plugin.
+- No se importan presets ni curvas de Fira/ReaFIR. La curva de 19 bandas sustituye al editor libre anterior.
+- La interfaz es de 1024 × 670 píxeles, fija, y necesita X11/XWayland.
+- Las pruebas automatizadas se han hecho con la biblioteca LV2 real, pero no se ha abierto físicamente el editor dentro de Ardour. La imagen de muestra contiene datos ilustrativos.
+- Código fuente incluido. No hay binarios de Windows/macOS en esta revisión.
+- No se ha realizado una comprobación de marcas registradas o de posibles coincidencias de nombre.
