@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "../src/abi.h"
+#undef Complex /* X11 defines this name as a polygon shape. */
 #include "../src/processor.h"
 
 typedef const Descriptor *(*GetDSP)(uint32_t);
