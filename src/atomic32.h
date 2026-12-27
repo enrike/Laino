@@ -18,6 +18,7 @@ static inline void atom_store_u(AtomicU32 *p,uint32_t n){(void)_InterlockedExcha
 static inline void atom_store_i(AtomicI32 *p,int n){(void)_InterlockedExchange(p,(long)n);}
 static inline void atom_store_f(AtomicF32 *p,float f){uint32_t n;memcpy(&n,&f,4);atom_store_u(p,n);}
 static inline void atom_inc_u(AtomicU32 *p){(void)_InterlockedIncrement(p);}
+static inline void atom_dec_u(AtomicU32 *p){(void)_InterlockedDecrement(p);}
 static inline void atom_inc_i(AtomicI32 *p){(void)_InterlockedIncrement(p);}
 #define atom_init_u atom_store_u
 #define atom_init_i atom_store_i
@@ -36,6 +37,7 @@ typedef _Atomic float AtomicF32;
 #define atom_store_i atomic_store
 #define atom_store_f atomic_store
 #define atom_inc_u(p) ((void)atomic_fetch_add((p),1))
+#define atom_dec_u(p) ((void)atomic_fetch_sub((p),1))
 #define atom_inc_i(p) ((void)atomic_fetch_add((p),1))
 #define atom_init_u atomic_init
 #define atom_init_i atomic_init

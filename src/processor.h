@@ -45,7 +45,7 @@ typedef struct {
 } FFTPlan;
 typedef struct {
  /* Published profile and display data; shared only through lock-free atomics. */
- AtomicU32 seq;
+ AtomicU32 seq, meter_viewers, meter_epoch;
  AtomicI32 valid, capturing, result, frames, clear_ack;
  AtomicU32 fft_n,print_n;
  AtomicF32 sample_rate, print_rate, profile[MAX_BINS], meter_in[BANDS], meter_out[BANDS], meter_noise[BANDS], meter_gain[BANDS];
@@ -59,6 +59,8 @@ typedef struct {
  const FFTPlan *plan;
  /* Audio-thread-owned processing and capture buffers. */
  unsigned pos, warmup, nlearn, learn_samples, print_n;
+ unsigned meter_epoch, meter_left;
+ int meter_was_active;
  float print_rate;
  int learning, clear_held, use_profile;
  float input[2][FFT_MAX], ola[2][FFT_MAX];

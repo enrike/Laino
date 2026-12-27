@@ -23,6 +23,7 @@ void *laino_native_open(void *parent,void *context,const NativeCallbacks *,
 void laino_native_close(void *view);
 void *laino_native_widget(void *view);
 void laino_native_invalidate(void *view);
+int laino_native_visible(void *view);
 uint64_t laino_native_millis(void);
 void laino_canvas_rect(NativeCanvas,double x,double y,double w,double h,unsigned color);
 void laino_canvas_line(NativeCanvas,double x,double y,double x2,double y2,unsigned color,double width);

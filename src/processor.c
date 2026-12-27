@@ -141,6 +141,7 @@ static void reset_history(Processor *p,unsigned index,int transition) {
     p->pos=0;
     for(unsigned k=0;k<p->plan->bins;++k)p->noise_gain[k]=p->dyn_gain[k]=1;
     remap_print(p);
+    p->meter_was_active=0;
     /* Publish the selected delay and clear the old-resolution display. */
     atom_store_u(&p->view.fft_n,n);
     for(unsigned b=0;b<BANDS;++b){
@@ -167,6 +168,13 @@ static void frame(Processor *p) {
     const FFTPlan *plan=p->plan;
     const unsigned n=plan->n,bins=plan->bins;
     const float dt=plan->hop/p->rate;
+    /* UI heartbeat expires in audio time even if a host caches the editor. */
+    const unsigned epoch=atom_load_u(&p->view.meter_epoch);
+    if(!atom_load_u(&p->view.meter_viewers))p->meter_left=0;
+    else if(epoch!=p->meter_epoch)p->meter_left=(unsigned)(2*p->rate);
+    p->meter_epoch=epoch;
+    const int meter=p->meter_left>0;
+    p->meter_left=p->meter_left>plan->hop?p->meter_left-plan->hop:0;
     /* Match the original 4096@48k envelope time constants at every hop size. */
     const float ref=1024.f/48000;
     const float env_rise=1-powf(.28f,dt/ref),env_fall=1-powf(.77f,dt/ref);
@@ -182,7 +190,7 @@ static void frame(Processor *p) {
     float in[BANDS]={0},out[BANDS]={0},noise[BANDS]={0},atten[BANDS];
     for(unsigned b=0;b<BANDS;++b) {
         p->eq_smooth[b]+=(amplitude(p->control[P_EQ0+b])-p->eq_smooth[b])*eqa;
-        atten[b]=1;
+        if(meter)atten[b]=1;
     }
     for(unsigned c=0;c<2;++c) {
         for(unsigned i=0;i<n;++i) p->x[c][i]=cx(plan->window[i]*p->input[c][(p->pos+i)&(n-1)],0);
@@ -195,9 +203,11 @@ static void frame(Processor *p) {
     /* Stereo-linked estimates: both channels get the same mask. */
     for(unsigned k=0;k<bins;++k) {
         float power=fmaxf(magnitude2(p->x[0][k]),magnitude2(p->x[1][k]))*plan->norm2[k];
-        unsigned b=plan->band[k];
-        in[b]=fmaxf(in[b],power);
-        noise[b]=fmaxf(noise[b],p->noise[k]);
+        if(meter){
+            unsigned b=plan->band[k];
+            in[b]=fmaxf(in[b],power);
+            noise[b]=fmaxf(noise[b],p->noise[k]);
+        }
         if(collect)p->learned[k]+=(power-p->learned[k])/p->nlearn;
         /* Short, asymmetric power envelope retains transients, but reduces
            dependence on single stochastic FFT frames. */
@@ -245,9 +255,11 @@ static void frame(Processor *p) {
         if(k==0||k==n/2){l.im=0;r.im=0;}
         p->x[0][k]=l;p->x[1][k]=r;
         if(k!=0&&k!=n/2){p->x[0][n-k]=cx_conj(l);p->x[1][n-k]=cx_conj(r);}
-        unsigned b=plan->band[k];
-        out[b]=fmaxf(out[b],fmaxf(magnitude2(l),magnitude2(r))*plan->norm2[k]);
-        atten[b]=fminf(atten[b],g*dg);
+        if(meter){
+            unsigned b=plan->band[k];
+            out[b]=fmaxf(out[b],fmaxf(magnitude2(l),magnitude2(r))*plan->norm2[k]);
+            atten[b]=fminf(atten[b],g*dg);
+        }
     }
     for(unsigned c=0;c<2;++c) {
         fft(plan,p->x[c],1);
@@ -255,14 +267,18 @@ static void frame(Processor *p) {
             p->ola[c][(p->pos+i)&(n-1)]+=p->x[c][i].re*plan->window[i]/(2*n);
     }
     const float decay=dt*24;
-    for(unsigned b=0;b<BANDS;++b) {
-        float x=fmaxf(power_db(in[b]),atom_load_f(&p->view.meter_in[b])-decay);
-        float y=fmaxf(power_db(out[b]),atom_load_f(&p->view.meter_out[b])-decay);
+    if(meter)for(unsigned b=0;b<BANDS;++b) {
+        float x=power_db(in[b]),y=power_db(out[b]);
+        if(p->meter_was_active){
+            x=fmaxf(x,atom_load_f(&p->view.meter_in[b])-decay);
+            y=fmaxf(y,atom_load_f(&p->view.meter_out[b])-decay);
+        }
         atom_store_f(&p->view.meter_in[b],x);
         atom_store_f(&p->view.meter_out[b],y);
         atom_store_f(&p->view.meter_noise[b],power_db(noise[b]));
         atom_store_f(&p->view.meter_gain[b],20*log10f(fmaxf(atten[b],1e-8f)));
     }
+    p->meter_was_active=meter;
 }
 
 static Handle instantiate(const Descriptor *d,double rate,const char *path,Features features) {
@@ -285,6 +301,7 @@ static Handle instantiate(const Descriptor *d,double rate,const char *path,Featu
     atom_init_u(&p->view.print_n,FFT_DEFAULT);
     atom_init_f(&p->view.print_rate,p->rate);
     atom_init_u(&p->view.seq,0);atom_init_i(&p->view.valid,0);
+    atom_init_u(&p->view.meter_viewers,0);atom_init_u(&p->view.meter_epoch,0);
     atom_init_i(&p->view.capturing,0);atom_init_i(&p->view.result,0);
     atom_init_i(&p->view.frames,0);atom_init_i(&p->view.clear_ack,0);
     for(unsigned b=0;b<BANDS;++b) {

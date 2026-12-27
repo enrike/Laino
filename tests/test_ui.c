@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "../src/abi.h"
-#include "../src/ports.h"
+#include "../src/processor.h"
 
 typedef const Descriptor *(*GetDSP)(uint32_t);
 typedef const UIDescriptor *(*GetUI)(uint32_t);
@@ -69,6 +69,7 @@ int main(void) {
  Handle widget=NULL;
  Handle ui=u->instantiate(u,PLUGIN_URI,"./Laino.lv2/",write_port,NULL,&widget,features);
  assert(ui&&widget&&width==1024&&height==670);
+ assert(atom_load_u(&((Processor*)dsp)->view.meter_viewers)==1);
  Window child=(Window)(uintptr_t)widget;
  const IdleInterface *idle=u->extension_data(LV "extensions/ui#idleInterface");assert(idle);
  pump(display,idle,ui);
@@ -111,6 +112,7 @@ int main(void) {
  click(display,child,idle,ui,221,625,1);assert(values[P_FFT_SIZE]==4096);
  d->run(dsp,1024);pump(display,idle,ui);assert(values[P_LATENCY]==4096);
  u->cleanup(ui);
+ assert(atom_load_u(&((Processor*)dsp)->view.meter_viewers)==0);
  XDestroyWindow(display,parent);XCloseDisplay(display);
  d->deactivate(dsp);d->cleanup(dsp);dlclose(ulib);dlclose(dlib);
  puts("X11 embedded UI: logo, port interaction, capture, clear, resize and idle passed");

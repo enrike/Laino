@@ -28,6 +28,8 @@ jobs:
           /usr/bin/python3 tests/test_dsp.py
           /usr/bin/python3 tests/test_lilv.py
           /usr/bin/python3 tests/test_fft_sizes.py
+          cc -std=c11 -O3 -Wall -Wextra -Wpedantic -Werror tests/test_telemetry.c -o /tmp/laino-telemetry -lm
+          /tmp/laino-telemetry
       - name: Test embedded X11 editor
         run: |
           cc -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror tests/test_ui.c -o test-ui $(pkg-config --cflags --libs x11) -lm -ldl
@@ -167,7 +169,7 @@ jobs:
     if: >-
       (github.event_name == 'push' &&
        (startsWith(github.ref, 'refs/tags/v') ||
-        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.4.0]')))) ||
+        (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-v0.4.1]')))) ||
       (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     permissions:
@@ -203,5 +205,5 @@ jobs:
             test "$existing" = "$TARGET" || { echo "Release already points to another commit; bump VERSION."; exit 1; }
             echo "Release for this commit already exists."
           else
-            gh release create "$tag" Laino-LV2-Linux-x64.zip Laino-VST3-Linux-x64.zip Laino-VST3-Windows-x64.zip Laino-VST3-macOS-Universal.zip --target "$TARGET" --title "Laino $tag" --notes "Cross-platform Laino: Linux x86-64 LV2/VST3, Windows x64 VST3, macOS 12+ Universal VST3. Same DSP, FFT choices, noise-print state and editor layout across platforms. Existing LV2 URI and VST3 ID preserved. macOS bundle is ad-hoc signed, not notarized; Intel host tested, Apple Silicon slice compiled. Includes source, licenses and installation notes. DAW testing pending."
+            gh release create "$tag" Laino-LV2-Linux-x64.zip Laino-VST3-Linux-x64.zip Laino-VST3-Windows-x64.zip Laino-VST3-macOS-Universal.zip --target "$TARGET" --title "Laino $tag" --notes "On-demand display telemetry: spectrum and meter work pauses while the editor is closed; audio processing and noise-print learning are unchanged. Cross-platform Laino: Linux x86-64 LV2/VST3, Windows x64 VST3, macOS 12+ Universal VST3. Same DSP, FFT choices, noise-print state and editor layout across platforms. Existing LV2 URI and VST3 ID preserved. macOS bundle is ad-hoc signed, not notarized; Intel host tested, Apple Silicon slice compiled. Includes source, licenses and installation notes. DAW testing pending."
           fi

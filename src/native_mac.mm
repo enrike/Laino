@@ -135,6 +135,12 @@ extern "C" void laino_native_close(void* v){
 }
 extern "C" void* laino_native_widget(void* v){return v?(void*)static_cast<Native*>(v)->view:nullptr;}
 extern "C" void laino_native_invalidate(void* v){if(v)[static_cast<Native*>(v)->view setNeedsDisplay:YES];}
+extern "C" int laino_native_visible(void* v){
+ if(!v)return 0;
+ auto* n=static_cast<Native*>(v);
+ NSWindow* w=[n->view window];
+ return w&&[w isVisible]&&![w isMiniaturized]&&![n->view isHiddenOrHasHiddenAncestor];
+}
 extern "C" uint64_t laino_native_millis(void){
  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }

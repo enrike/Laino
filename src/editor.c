@@ -96,7 +96,8 @@ typedef struct {
  unsigned active_n;
  float sample_rate;
  int clear_pending,clear_ack;
- uint64_t last;
+ uint64_t last, last_meter;
+ int meter_subscribed, meter_visible;
 } Editor;
 
 #if LAINO_NATIVE
@@ -370,12 +371,23 @@ static void draw(Editor *e) {
  }
 #endif
 }
+/* Every active view owns one subscription; heartbeat also covers cached UIs. */
+static void meter_subscription(Editor *e,int active) {
+ if(active==e->meter_subscribed)return;
+ e->meter_subscribed=active;
+ if(active){
+    atom_inc_u(&e->p->view.meter_viewers);
+    atom_inc_u(&e->p->view.meter_epoch);
+ }else atom_dec_u(&e->p->view.meter_viewers);
+}
 static int idle(Handle h) {
  Editor *e=h;
 #if !LAINO_NATIVE
+ if(!e->win)return 1;
  while(XPending(e->display)){
     XEvent event;XNextEvent(e->display,&event);
     int type=event.mouse.type;
+    if(type==17){e->win=0;meter_subscription(e,0);return 1;}
     if(type==4){XSetInputFocus(e->display,e->win,2,0);}
     if(type>=4&&type<=6)pointer(e,type,event.mouse.x,event.mouse.y,event.mouse.button);
     if(type==2)key(e,XLookupKeysym(&event,0));
@@ -392,6 +404,18 @@ static int idle(Handle h) {
  struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
  uint64_t now=(uint64_t)t.tv_sec*1000+t.tv_nsec/1000000;
 #endif
+ if(now-e->last_meter>=500){
+    e->last_meter=now;
+#if LAINO_NATIVE
+    e->meter_visible=laino_native_visible(e->native);
+#else
+    XAttributes attributes;
+    e->meter_visible=e->win&&XGetWindowAttributes(e->display,e->win,&attributes)&&attributes.map_state==2;
+#endif
+    meter_subscription(e,e->meter_visible);
+    if(e->meter_visible)atom_inc_u(&e->p->view.meter_epoch);
+ }
+ if(!e->meter_visible)return 0;
  if(e->dirty||now-e->last>=40){sync(e);draw(e);e->dirty=0;e->last=now;}
  return 0;
 }
@@ -405,7 +429,7 @@ static const NativeCallbacks native_callbacks={native_paint,native_pointer,nativ
 void laino_ui_set_poll(Handle h,void (*poll)(void*),void *context){Editor *e=h;if(e){e->poll=poll;e->poll_context=context;}}
 #endif
 static void cleanup(Handle h) {
- Editor *e=h;if(!e)return;finish_drag(e);
+ Editor *e=h;if(!e)return;meter_subscription(e,0);finish_drag(e);
  if(e->clear_pending)set(e,P_CLEAR,0);
 #if LAINO_NATIVE
  if(e->native)laino_native_close(e->native);
@@ -440,7 +464,7 @@ static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char
  unsigned long xembed=XInternAtom(e->display,"_XEMBED_INFO",0),embed_info[2]={0,1};
  if(xembed)XChangeProperty(e->display,e->win,xembed,xembed,32,0,(const unsigned char*)embed_info,2);
  /* KeyPress, ButtonPress/Release, Leave, PointerMotion, Exposure. */
- XSelectInput(e->display,e->win,1|4|8|32|64|32768);
+ XSelectInput(e->display,e->win,1|4|8|32|64|32768|131072);
  e->surface=cairo_image_surface_create(1,WIDTH,HEIGHT);
  XAttributes attributes;
  if(!XGetWindowAttributes(e->display,e->win,&attributes)){cleanup(e);return NULL;}
@@ -455,6 +479,7 @@ static Handle instantiate_ui(const UIDescriptor *desc,const char *uri,const char
 #else
  XMapWindow(e->display,e->win);XFlush(e->display);
 #endif
+ e->meter_visible=1;meter_subscription(e,1);
  return e;
 }
 static void port_event(Handle h,uint32_t port,uint32_t size,uint32_t format,const void *data){

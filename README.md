@@ -83,7 +83,7 @@ For noise reduction, play a noise-only fragment, click **Capture noise**, wait a
 
 Noise profiles are stored in the plugin state in both formats. The original captured power spectrum is retained at its native resolution and sample rate. When either changes, the active profile is rebinned in Hz with bandwidth scaling, so switching back does not accumulate interpolation error. Recapture at the intended resolution for narrow tonal noise or critical work. Finishing or clearing a profile requires the host to process audio.
 
-The display shows per-bin peaks grouped into the nineteen frequency bands, before Mix, Difference and Output. The short top marks show noise/dynamics attenuation; the display is not a broadband peak meter.
+The display shows per-bin peaks grouped into the nineteen frequency bands, before Mix, Difference and Output. From 0.4.1, display-only metering runs on demand while the editor is visible; closing it leaves audio processing, FFT latency and noise-print learning/state unchanged. The short top marks show noise/dynamics attenuation; the display is not a broadband peak meter.
 
 ## Build from source
 

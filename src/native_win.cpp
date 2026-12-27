@@ -161,6 +161,10 @@ extern "C" void laino_native_close(void* v){
 }
 extern "C" void* laino_native_widget(void* v){return v?static_cast<Native*>(v)->window:nullptr;}
 extern "C" void laino_native_invalidate(void* v){auto* n=static_cast<Native*>(v);if(n&&n->window)InvalidateRect(n->window,nullptr,FALSE);}
+extern "C" int laino_native_visible(void* v){
+ HWND w=v?static_cast<Native*>(v)->window:nullptr;
+ return w&&IsWindowVisible(w)&&!IsIconic(GetAncestor(w,GA_ROOT));
+}
 extern "C" uint64_t laino_native_millis(void){return GetTickCount64();}
 extern "C" void laino_canvas_rect(NativeCanvas c,double x,double y,double w,double h,unsigned rgb){
  auto& g=static_cast<Canvas*>(c)->graphics;SolidBrush brush(color(rgb));g.FillRectangle(&brush,REAL(x),REAL(y),REAL(w),REAL(h));
